@@ -130,14 +130,19 @@ import com.metrolist.desktop.utils.desktopRenderApiOverride
 import com.metrolist.desktop.utils.isDesktopPlatformSupported
 import com.metrolist.desktop.web.LastFmArtistBrowser
 import com.metrolist.desktop.web.LastFmArtistBrowserHost
+import com.metrolist.desktop.window.DisplayArea
 import com.metrolist.desktop.window.IconResources
 import com.metrolist.desktop.window.LinuxWindowFrame
 import com.metrolist.desktop.window.LocalCaptionBarInsets
+import com.metrolist.desktop.window.LocalWindowsFrame
 import com.metrolist.desktop.window.WindowFrame
 import com.metrolist.desktop.window.WindowVisibility
+import com.metrolist.desktop.window.WindowsFrameHolder
 import com.metrolist.desktop.window.findSkiaLayer
+import com.metrolist.desktop.window.jna.structure.isWindows10OrLater
 import com.metrolist.desktop.window.restoreWindowPosition
 import com.metrolist.desktop.window.setWindowPlacement
+import com.metrolist.desktop.window.windowStartBounds
 import com.metrolist.desktop.xmb.XmbDesktopHost
 import com.metrolist.desktop.youtube.DesktopPageBoundTokenHost
 import com.metrolist.desktop.youtube.DesktopPageBoundTokenRuntime
@@ -782,6 +787,7 @@ private fun runDesktopApp(args: Array<String>) {
     applicationScope.launch(Dispatchers.IO) { ThemeUtils.observeSystemTheme() }
     startupJob = applicationScope.launch { initializeBackend() }
 
+    startup.trace("ui-start")
     application {
         if (!uiVisible) {
             SideEffect { uiDisposed.complete(Unit) }
@@ -808,17 +814,56 @@ private fun runDesktopApp(args: Array<String>) {
                 )
             }
 
+        val floatingPosition = savedPosition?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition(Alignment.Center)
+        val floatingSize = DpSize(savedWidth.coerceAtLeast(800).dp, savedHeight.coerceAtLeast(500).dp)
+        // XMB Music: a window that opens full screen or maximized is created there, so it doesn't
+        // appear at its normal size first and then jump.
+        val startBounds =
+            remember {
+                runCatching {
+                    windowStartBounds(
+                        windowPlacement,
+                        savedPosition,
+                        GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.map { device ->
+                            val config = device.defaultConfiguration
+                            val insets =
+                                java.awt.Toolkit
+                                    .getDefaultToolkit()
+                                    .getScreenInsets(config)
+                            val bounds = config.bounds
+                            DisplayArea(
+                                bounds,
+                                java.awt.Rectangle(
+                                    bounds.x + insets.left,
+                                    bounds.y + insets.top,
+                                    bounds.width - insets.left - insets.right,
+                                    bounds.height - insets.top - insets.bottom,
+                                ),
+                            )
+                        },
+                    )
+                }.getOrNull()
+            }
         val windowState =
             rememberWindowState(
                 placement = windowPlacement,
-                position = savedPosition?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition(Alignment.Center),
-                size = DpSize(savedWidth.coerceAtLeast(800).dp, savedHeight.coerceAtLeast(500).dp),
+                position = startBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: floatingPosition,
+                size = startBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: floatingSize,
             )
+        // Leaving full screen or maximized the first time goes back to the saved normal size.
+        var floatingRestored by remember { mutableStateOf(startBounds == null) }
+        LaunchedEffect(windowState.placement) {
+            if (!floatingRestored && windowState.placement == WindowPlacement.Floating) {
+                floatingRestored = true
+                windowState.size = floatingSize
+                windowState.position = floatingPosition
+            }
+        }
 
-        var lastFloatingSize by remember { mutableStateOf(windowState.size) }
-        var lastFloatingPosition by remember { mutableStateOf(windowState.position) }
+        var lastFloatingSize by remember { mutableStateOf(floatingSize) }
+        var lastFloatingPosition by remember { mutableStateOf(floatingPosition) }
         SideEffect {
-            if (windowState.placement == WindowPlacement.Floating) {
+            if (floatingRestored && windowState.placement == WindowPlacement.Floating) {
                 lastFloatingSize = windowState.size
                 lastFloatingPosition = windowState.position
             }
@@ -925,8 +970,21 @@ private fun runDesktopApp(args: Array<String>) {
             transparent = false,
             icon = dynamicIcon,
         ) {
+            if (!startup.windowShown.isCompleted) SideEffect { startup.traceOnce("window-composed") }
+            // XMB Music: the title-bar-less Windows frame, set up before the window is first shown
+            // and shared by the startup sky and the XMB, so the window keeps one style throughout.
+            val windowsFrame =
+                remember(window) {
+                    if (!OsUtil.isWindows || !isWindows10OrLater()) return@remember null
+                    runCatching {
+                        if (!window.isDisplayable) window.addNotify()
+                        WindowsFrameHolder(window)
+                    }.onFailure { AppLogger.warning("Main", "Could not set up the window frame early", it) }
+                        .getOrNull()
+                }
             LaunchedEffect(window) {
                 while (!window.isShowing) delay(16L)
+                startup.traceOnce("window-shown")
                 startup.windowShown.complete(Unit)
                 startup.firstFrame.await()
                 AppLogger.info(
@@ -1178,36 +1236,38 @@ private fun runDesktopApp(args: Array<String>) {
 
             val areWeInDarkMode = remember { mutableStateOf(false) }
 
-            DesktopDensityProvider {
-                Box(
-                    Modifier.fillMaxSize().drawWithContent {
-                        drawContent()
-                        startup.frameDrawn(backendReady = true)
-                    },
-                ) {
-                    WindowVisibility(window) {
-                        val mainWindowVisibility = LocalVisualWorkActive.current
-                        LaunchedEffect(mainWindowVisibility) {
-                            try {
-                                mainWindowVisibility.collect(PlayerState::setVideoWindowVisible)
-                            } finally {
-                                PlayerState.setVideoWindowVisible(false)
+            CompositionLocalProvider(LocalWindowsFrame provides windowsFrame) {
+                DesktopDensityProvider {
+                    Box(
+                        Modifier.fillMaxSize().drawWithContent {
+                            drawContent()
+                            startup.frameDrawn(backendReady = true)
+                        },
+                    ) {
+                        WindowVisibility(window) {
+                            val mainWindowVisibility = LocalVisualWorkActive.current
+                            LaunchedEffect(mainWindowVisibility) {
+                                try {
+                                    mainWindowVisibility.collect(PlayerState::setVideoWindowVisible)
+                                } finally {
+                                    PlayerState.setVideoWindowVisible(false)
+                                }
                             }
-                        }
-                        WindowFrame(
-                            onCloseRequest = { onClose() },
-                            lastNormalPlacement = lastNormalPlacement.value,
-                            darkTheme = areWeInDarkMode.value,
-                            state = windowState,
-                        ) { _, contentInset, onMaximized, toggleFullscreen ->
-                            CompositionLocalProvider(LocalCaptionBarInsets provides contentInset) {
-                                App(
-                                    onMaximized = { onMaximized() },
-                                    toggleWindowFullscreen = toggleFullscreen,
-                                    checkDarkMode = { areWeInDarkMode.value = it },
-                                    isLinux = isLinux,
-                                    integrationsReady = integrationsReady,
-                                )
+                            WindowFrame(
+                                onCloseRequest = { onClose() },
+                                lastNormalPlacement = lastNormalPlacement.value,
+                                darkTheme = areWeInDarkMode.value,
+                                state = windowState,
+                            ) { _, contentInset, onMaximized, toggleFullscreen ->
+                                CompositionLocalProvider(LocalCaptionBarInsets provides contentInset) {
+                                    App(
+                                        onMaximized = { onMaximized() },
+                                        toggleWindowFullscreen = toggleFullscreen,
+                                        checkDarkMode = { areWeInDarkMode.value = it },
+                                        isLinux = isLinux,
+                                        integrationsReady = integrationsReady,
+                                    )
+                                }
                             }
                         }
                     }
