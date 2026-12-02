@@ -395,15 +395,22 @@ fun FrameWindowScope.WindowsWindowFrame(
     val contentPaddingInset = remember { MutableWindowInsets() }
     val captionHeight = if (PlayerState.isExpanded) captionBarHeight else DesktopTitleBarHeight
 
+    // XMB Music: the frame the window got at startup (LocalWindowsFrame) when there is one, so
+    // the window keeps its style when the XMB takes over from the startup sky.
+    val shared = LocalWindowsFrame.current
     val procedure =
-        remember(window) {
-            ComposeWindowProcedure(
-                window = window,
-                hitTest = { x, y ->
-                    captionHitTest.hitTest(x, y, PlayerState.isExpanded, layoutHitTestOwner::hitTest)
-                },
-                onWindowInsetUpdate = { paddingInset.insets = it },
-            )
+        remember(window, shared) {
+            val hitTest = { x: Float, y: Float ->
+                captionHitTest.hitTest(x, y, PlayerState.isExpanded, layoutHitTestOwner::hitTest)
+            }
+            val onInsets = { insets: WindowInsets -> paddingInset.insets = insets }
+            if (shared != null) {
+                shared.hitTest = hitTest
+                shared.onWindowInsetUpdate = onInsets
+                shared.procedure
+            } else {
+                ComposeWindowProcedure(window = window, hitTest = hitTest, onWindowInsetUpdate = onInsets)
+            }
         }
 
     val previousIcon = remember { TaskbarIconSource.FromFile(IconResources.toTempFile("previous.ico")) }
