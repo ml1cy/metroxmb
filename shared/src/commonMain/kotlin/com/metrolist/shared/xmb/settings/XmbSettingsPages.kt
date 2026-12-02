@@ -28,6 +28,7 @@ import com.metrolist.shared.generated.resources.xmb_idle_30s
 import com.metrolist.shared.generated.resources.xmb_idle_3m
 import com.metrolist.shared.generated.resources.xmb_idle_5m
 import com.metrolist.shared.generated.resources.xmb_idle_off
+import com.metrolist.shared.generated.resources.xmb_item_info
 import com.metrolist.shared.generated.resources.xmb_item_song
 import com.metrolist.shared.generated.resources.xmb_item_volume
 import com.metrolist.shared.generated.resources.xmb_overlay_always
@@ -66,6 +67,8 @@ import com.metrolist.shared.generated.resources.xmb_setting_wave_reacts_descript
 import com.metrolist.shared.generated.resources.xmb_setting_wave_speed
 import com.metrolist.shared.generated.resources.xmb_settings_date_time
 import com.metrolist.shared.generated.resources.xmb_settings_date_time_description
+import com.metrolist.shared.generated.resources.xmb_settings_logs
+import com.metrolist.shared.generated.resources.xmb_settings_logs_description
 import com.metrolist.shared.generated.resources.xmb_settings_music
 import com.metrolist.shared.generated.resources.xmb_settings_music_description
 import com.metrolist.shared.generated.resources.xmb_settings_shortcuts
@@ -104,6 +107,7 @@ import com.metrolist.shared.ui.settings.SettingsControl
 import com.metrolist.shared.ui.settings.SettingsItemRegistration
 import com.metrolist.shared.visualizer.VisualizerQuality
 import com.metrolist.shared.xmb.adapters.XmbList
+import com.metrolist.shared.xmb.logs.XmbLogs
 import com.metrolist.shared.xmb.nav.XmbIcon
 import com.metrolist.shared.xmb.nav.XmbItem
 import com.metrolist.shared.xmb.theme.XmbIcons
@@ -119,6 +123,7 @@ enum class XmbSettingsPageId {
     SOUND,
     SHORTCUTS,
     MUSIC,
+    LOGS,
 }
 
 /** The Settings column's XMB items, above the app's own settings pages. */
@@ -154,6 +159,12 @@ fun xmbOwnSettingsItems(): List<XmbItem> =
             XmbIcon.Drawable(Res.drawable.xmb_item_song),
             Res.string.xmb_settings_music_description,
         ),
+        page(
+            XmbSettingsPageId.LOGS,
+            Res.string.xmb_settings_logs,
+            XmbIcon.Drawable(Res.drawable.xmb_item_info),
+            Res.string.xmb_settings_logs_description,
+        ),
     )
 
 private fun page(
@@ -163,10 +174,14 @@ private fun page(
     subtitle: StringResource,
 ) = XmbItem("xmb_settings:${id.name}", title, icon, subtitle, list = XmbList.XmbSettings(id))
 
-/** What the pages need from the XMB: choosing a background image (when the platform can) and recording a shortcut. */
+/** What the pages need from the XMB: choosing a background image (when the platform can), recording a shortcut, the logs. */
 class XmbSettingsHooks(
     val pickWallpaper: (() -> Unit)?,
     val recordShortcut: (XmbShortcut) -> Unit,
+    /** The platform's logs for the Logs page (export, files); the page still lists recent entries without it. */
+    val logs: XmbLogs? = null,
+    /** A message at the top of the screen. */
+    val toast: (String) -> Unit = {},
 )
 
 /** The shortcut's name, as the Keyboard Shortcuts page and the key prompt show it. */
@@ -399,6 +414,10 @@ fun xmbSettingsRows(
                     description = stringResource(Res.string.xmb_setting_idle_visualizer_description),
                 ) { id -> id.toIntOrNull()?.let { settings.xmbIdleVisualizer = it } },
             )
+        }
+
+        XmbSettingsPageId.LOGS -> {
+            xmbLogsRows(hooks.logs, hooks.toast)
         }
     }
 }

@@ -38,9 +38,10 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.log2
-import kotlin.math.sqrt
+import kotlin.math.sin
 
 /**
  * Gaia, from the owner's console recording (`reference/other/`): the Earth in space. A slow
@@ -77,12 +78,16 @@ fun GaiaVisualizer(
         val center = Offset(view.x * size.width, view.y * size.height)
         val radius = view.radius * size.height
         if (!shader.available) return@Canvas drawGaiaFallback(center, radius, audio)
-        val length = sqrt(view.sunX * view.sunX + view.sunY * view.sunY + view.sunZ * view.sunZ)
+        val sun = view.sun
         shader.set("iResolution", size.width, size.height)
         shader.set("iTime", audio.calmFlow)
         shader.set("center", center.x, center.y)
         shader.set("radius", radius)
-        shader.set("sun", view.sunX / length, view.sunY / length, view.sunZ / length)
+        shader.set("sun", sun.x, sun.y, sun.z)
+        // The camera's axes in the Earth's frame: the shaders turn the visible side to match.
+        shader.set("camRight", view.right.x, view.right.y, view.right.z)
+        shader.set("camUp", view.up.x, view.up.y, view.up.z)
+        shader.set("camBack", view.back.x, view.back.y, view.back.z)
         shader.set("energy", audio.calmEnergy)
         shader.set("beat", audio.beat)
         if (textured != null) {
@@ -98,47 +103,99 @@ fun GaiaVisualizer(
 }
 
 /**
- * Where the camera is: the planet's center ([x], [y] as shares of the width and height), its
- * [radius] as a share of the height, and the direction of the sun (y up, z toward the camera).
+ * One shot of the camera: where it sits on its orbit around the Earth ([azimuth] around the
+ * Earth's axis and [elevation] above the equator, in degrees), and how the planet is framed: its
+ * center ([x], [y] as shares of the width and height) and its [radius] as a share of the height.
+ */
+internal data class GaiaShot(
+    val azimuth: Float,
+    val elevation: Float,
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+)
+
+/**
+ * The sun, fixed in the Earth's frame: 25° above the equator, along +z (y is the Earth's axis).
+ * The light on screen comes from where the camera is relative to it.
+ */
+internal val GAIA_SUN = Vec3(0f, sin(25f.toRadians()), cos(25f.toRadians()))
+
+/**
+ * The recording's shots, in order: close over the clouds, the globe, sunrise (the camera behind
+ * the night side, the sun past the limb), far away. The camera orbits between them.
+ */
+internal val GAIA_SHOTS =
+    listOf(
+        GaiaShot(42f, -3f, 0.92f, 1.3f, 1.25f),
+        GaiaShot(37f, 10f, 0.6f, 0.5f, 0.42f),
+        GaiaShot(142f, -68f, 0.66f, 0.02f, 0.62f),
+        GaiaShot(57f, 18f, 0.82f, 0.3f, 0.12f),
+    )
+
+internal data class Vec3(
+    val x: Float,
+    val y: Float,
+    val z: Float,
+) {
+    infix fun dot(other: Vec3) = x * other.x + y * other.y + z * other.z
+}
+
+private fun Float.toRadians() = this * PI.toFloat() / 180f
+
+/**
+ * Where the camera is: the planet's center on screen ([x], [y] as shares of the width and height),
+ * its [radius] as a share of the height, the camera's axes in the Earth's frame ([right], [up], and
+ * [back], from the Earth toward the camera), and the sun seen from the camera ([sun]: x right, y up,
+ * z toward the camera).
  */
 internal data class GaiaView(
     val x: Float,
     val y: Float,
     val radius: Float,
-    val sunX: Float,
-    val sunY: Float,
-    val sunZ: Float,
-)
+    val right: Vec3,
+    val up: Vec3,
+    val back: Vec3,
+) {
+    val sun: Vec3 get() = Vec3(GAIA_SUN dot right, GAIA_SUN dot up, GAIA_SUN dot back)
+}
 
-/** The recording's views, in order: close over the clouds, the globe, sunrise, far away. */
-internal val GAIA_VIEWS =
-    listOf(
-        GaiaView(0.92f, 1.3f, 1.25f, -0.6f, 0.45f, 0.65f),
-        GaiaView(0.6f, 0.5f, 0.42f, -0.55f, 0.3f, 0.8f),
-        GaiaView(0.66f, 0.02f, 0.62f, -0.55f, -0.5f, -0.65f),
-        GaiaView(0.82f, 0.3f, 0.12f, -0.75f, 0.25f, 0.6f),
-    )
+/** The camera on its orbit at [azimuth] and [elevation] (degrees), looking at the Earth's center. */
+internal fun gaiaCamera(
+    azimuth: Float,
+    elevation: Float,
+): Triple<Vec3, Vec3, Vec3> {
+    val a = azimuth.toRadians()
+    val e = elevation.toRadians()
+    val back = Vec3(cos(e) * sin(a), sin(e), cos(e) * cos(a))
+    val right = Vec3(cos(a), 0f, -sin(a))
+    val up =
+        Vec3(
+            back.y * right.z - back.z * right.y,
+            back.z * right.x - back.x * right.z,
+            back.x * right.y - back.y * right.x,
+        )
+    return Triple(right, up, back)
+}
 
-/** The camera at flow clock [time]: each view holds, then the camera eases to the next. */
+/**
+ * The camera at flow clock [time]: each shot holds, then the camera flies to the next along the
+ * shorter way around the orbit while the framing eases; the light follows from the fixed sun.
+ */
 internal fun gaiaView(time: Float): GaiaView {
     val position = time / VIEW_SECONDS
-    val index = floor(position).toInt().mod(GAIA_VIEWS.size)
-    val from = GAIA_VIEWS[index]
-    val to = GAIA_VIEWS[(index + 1) % GAIA_VIEWS.size]
+    val index = floor(position).toInt().mod(GAIA_SHOTS.size)
+    val from = GAIA_SHOTS[index]
+    val to = GAIA_SHOTS[(index + 1) % GAIA_SHOTS.size]
     val t = ((position - floor(position) - VIEW_HOLD) / (1f - VIEW_HOLD)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
     fun mix(
         a: Float,
         b: Float,
     ) = a + (b - a) * t
-    return GaiaView(
-        mix(from.x, to.x),
-        mix(from.y, to.y),
-        mix(from.radius, to.radius),
-        mix(from.sunX, to.sunX),
-        mix(from.sunY, to.sunY),
-        mix(from.sunZ, to.sunZ),
-    )
+    val turn = ((to.azimuth - from.azimuth) % 360f + 540f) % 360f - 180f
+    val (right, up, back) = gaiaCamera(from.azimuth + turn * t, mix(from.elevation, to.elevation))
+    return GaiaView(mix(from.x, to.x), mix(from.y, to.y), mix(from.radius, to.radius), right, up, back)
 }
 
 /** Without shaders (Android before 13): a lit globe with an atmosphere ring on black. */
@@ -279,6 +336,9 @@ uniform float iTime;
 uniform float2 center;
 uniform float radius;
 uniform float3 sun;
+uniform float3 camRight;
+uniform float3 camUp;
+uniform float3 camBack;
 uniform float energy;
 uniform float beat;
 uniform float octaves;
@@ -328,9 +388,10 @@ half4 main(float2 fragCoord) {
     if (r < 1.0) {
         float3 n = float3(p, sqrt(1.0 - r * r));
         float turn = iTime * 0.02;
-        float tilt = 0.4;
-        float3 q = float3(n.x * cos(turn) + n.z * sin(turn), n.y, -n.x * sin(turn) + n.z * cos(turn));
-        q = float3(q.x, q.y * cos(tilt) - q.z * sin(tilt), q.y * sin(tilt) + q.z * cos(tilt));
+        // The surface point in the Earth's frame (y is the axis; the camera's place on its orbit
+        // decides which side shows), then the Earth's spin.
+        float3 w = camRight * n.x + camUp * n.y + camBack * n.z;
+        float3 q = float3(w.x * cos(turn) + w.z * sin(turn), w.y, -w.x * sin(turn) + w.z * cos(turn));
 
         float land = fbm(q * 2.2);
         float isLand = smoothstep(0.5, 0.53, land);
@@ -370,7 +431,8 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * The Earth from its maps: the surface point under the pixel (turned slowly, tilted) gives
+ * The Earth from its maps: the surface point under the pixel (in the Earth's frame from the
+ * camera's axes, then turned slowly) gives
  * latitude and longitude, which sample the surface, clouds (drifting a little), water mask and
  * city lights, blended toward the quarter-size maps by [lod]. Lit by the sun with a soft
  * terminator, sun glint on water only, lit clouds, lights on the night side, atmospheric haze
@@ -391,6 +453,9 @@ uniform float iTime;
 uniform float2 center;
 uniform float radius;
 uniform float3 sun;
+uniform float3 camRight;
+uniform float3 camUp;
+uniform float3 camBack;
 uniform float energy;
 uniform float beat;
 
@@ -426,9 +491,10 @@ half4 main(float2 fragCoord) {
         float3 n = float3(p, sqrt(max(1.0 - r * r, 0.0)));
         n = normalize(n);
         float turn = iTime * 0.01;
-        float tilt = 0.35;
-        float3 q = float3(n.x * cos(turn) + n.z * sin(turn), n.y, -n.x * sin(turn) + n.z * cos(turn));
-        q = float3(q.x, q.y * cos(tilt) - q.z * sin(tilt), q.y * sin(tilt) + q.z * cos(tilt));
+        // The surface point in the Earth's frame (y is the axis; the camera's place on its orbit
+        // decides which side shows), then the Earth's spin.
+        float3 w = camRight * n.x + camUp * n.y + camBack * n.z;
+        float3 q = float3(w.x * cos(turn) + w.z * sin(turn), w.y, -w.x * sin(turn) + w.z * cos(turn));
         float2 uv = float2(atan(q.x, q.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(q.y, -1.0, 1.0)) / 3.1415927);
         float2 cloudUv = float2(fract(uv.x + iTime * 0.0004), uv.y);
         // Only the map sizes the view blends between are read (lod is 0 or 1 most of the time).

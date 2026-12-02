@@ -60,6 +60,9 @@ import com.metrolist.shared.xmb.adapters.XmbList
 import com.metrolist.shared.xmb.adapters.XmbListState
 import com.metrolist.shared.xmb.adapters.XmbMusicSource
 import com.metrolist.shared.xmb.adapters.toXmbEntry
+import com.metrolist.shared.xmb.logs.XmbBoot
+import com.metrolist.shared.xmb.logs.XmbLogBook
+import com.metrolist.shared.xmb.logs.XmbLogs
 import com.metrolist.shared.xmb.nav.XmbCategoryId
 import com.metrolist.shared.xmb.nav.XmbFullScreen
 import com.metrolist.shared.xmb.nav.XmbIcon
@@ -244,7 +247,8 @@ class XmbSnapshotCapture {
                         }
                     WavesVisualizer(loud, { 3f }, Modifier.fillMaxSize())
                 },
-                // Valley and Gaia at a few moments of their clocks (palettes, camera views).
+                // Valley and Gaia at a few moments of their clocks (palettes, camera shots and the
+                // flights between them).
                 Screen("visualizer-valley") {
                     XmbApp(
                         services = demoServices,
@@ -259,7 +263,7 @@ class XmbSnapshotCapture {
                             "valley-${flow.toInt()}",
                         ) { ValleyVisualizer(audioAt(flow), { flow }, VisualizerQuality.HIGH, Modifier.fillMaxSize()) }
                     }.toTypedArray(),
-                *listOf(0f, 40f, 80f, 120f)
+                *listOf(0f, 36f, 40f, 76f, 80f, 116f, 120f)
                     .map { flow ->
                         Screen(
                             "gaia-${flow.toInt()}",
@@ -343,6 +347,44 @@ class XmbSnapshotCapture {
                         initialLevels =
                             listOf(
                                 XmbLevel(XmbList.XmbSettings(XmbSettingsPageId.THEME), "Theme Settings", XmbIcon.Vector(XmbIcons.Theme)),
+                            ),
+                    )
+                },
+                Screen("logs") {
+                    XmbLogBook.i("Startup", "XMB menu drawn")
+                    XmbLogBook.w("Player", "Stream stalled, retrying")
+                    XmbApp(
+                        services =
+                            XmbServices(
+                                playback = demoServices.playback,
+                                music = demoServices.music,
+                                logs =
+                                    object : XmbLogs {
+                                        override val platform = "Capture"
+                                        override val savesToFiles = false
+
+                                        override fun boots() =
+                                            listOfNotNull(
+                                                XmbBoot.parse("2026-12-02T09:58:10 main=170ms shell-frame=1800ms app-frame=3500ms"),
+                                                XmbBoot.parse(
+                                                    "2026-12-02T10:00:00 main=164ms settings=513ms shell-frame=1745ms " +
+                                                        "database=2244ms player=2532ms backend=2886ms app-frame=3220ms",
+                                                ),
+                                            )
+
+                                        override fun export(
+                                            report: String,
+                                            done: (Boolean?) -> Unit,
+                                        ) = done(true)
+                                    },
+                            ),
+                        time = { day },
+                        animate = false,
+                        initialCategory = XmbCategoryId.SETTINGS,
+                        initialLevels =
+                            listOf(
+                                XmbLevel(XmbList.XmbSettings(XmbSettingsPageId.LOGS), "Logs", XmbIcon.Vector(XmbIcons.Theme))
+                                    .copy(focus = 5),
                             ),
                     )
                 },

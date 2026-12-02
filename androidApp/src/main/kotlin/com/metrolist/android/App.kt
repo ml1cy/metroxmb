@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.webkit.WebView
@@ -47,6 +48,7 @@ import com.metrolist.android.widget.PlaylistWidgetReceiver
 import com.metrolist.android.widget.RecognizerWidgetReceiver
 import com.metrolist.android.widget.RecognizerWidgets
 import com.metrolist.android.widget.TurntableWidgetReceiver
+import com.metrolist.android.xmb.XmbLogTree
 import com.metrolist.shared.api.lastfm.LastFM
 import com.metrolist.shared.api.lastfm.LastFmGalleryBrowser
 import com.metrolist.shared.auth.AuthManager
@@ -64,6 +66,7 @@ import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
 import com.metrolist.shared.state.coreModule
 import com.metrolist.shared.utils.isCrashReportingAvailable
+import com.metrolist.shared.xmb.logs.XmbLogBook
 import com.metrolist.shared.youtube.di.sharedModule
 import com.metrolist.shared.youtube.playback.AndroidContextProvider
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
@@ -240,6 +243,12 @@ class App :
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
+        // XMB Music: recent log entries for the XMB's Logs page (in memory, every build).
+        Timber.plant(XmbLogTree)
+        XmbLogBook.i(
+            "Startup",
+            "App created ${SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()} ms after the process started",
+        )
 
         val koinStart = SystemClock.elapsedRealtime()
         startKoin {

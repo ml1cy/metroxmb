@@ -159,8 +159,9 @@ internal fun XmbAndroidHost(
                 platformPages = mapOf(SettingsPageId.ANDROID_AUTO to { hooks -> androidAutoXmbRows(database, hooks) }),
             )
         }
+    val logs = rememberAndroidXmbLogs()
     val services =
-        remember(model, playback, listenTogether, lyrics, video, system, recognition) {
+        remember(model, playback, listenTogether, lyrics, video, system, recognition, logs) {
             XmbServices(
                 playback = playback,
                 music = model.music,
@@ -193,6 +194,7 @@ internal fun XmbAndroidHost(
                 deviceConnect = AndroidDeviceConnect.manager,
                 playlists = DatabaseXmbPlaylists(database),
                 recognition = recognition,
+                logs = logs,
             )
         }
     ImmersiveSystemBars()

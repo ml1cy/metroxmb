@@ -272,7 +272,8 @@ private fun WindowScope.AppContent(
 ) {
     MetrolistTheme {
         val colorScheme = MaterialTheme.colorScheme
-        WindowsWindowBackground(colorScheme.background)
+        // XMB Music: black behind the XMB, as on the startup sky, so nothing flashes before a frame.
+        WindowsWindowBackground(Color.Black)
         var onboardingComplete by remember { mutableStateOf(Settings.shared.desktopOnboardingComplete) }
         if (!onboardingComplete) {
             checkDarkMode(!colorScheme.background.isLight())
@@ -635,6 +636,7 @@ private fun runDesktopApp(args: Array<String>) {
                     composeStateModule,
                 )
             }
+            startup.trace("koin")
             val database =
                 try {
                     GlobalContext.get().get<MusicDatabase>()
@@ -647,6 +649,7 @@ private fun runDesktopApp(args: Array<String>) {
             startup.trace("database")
             runBlocking { SongLikeState.recoverDatabaseLikes(database) }
             SongMetadataState.bind(database, applicationScope)
+            startup.trace("likes")
 
             LastFM.initialize(
                 apiKey = BuildConfig.LASTFM_API_KEY,
@@ -662,10 +665,13 @@ private fun runDesktopApp(args: Array<String>) {
                 contentLanguage = settings.contentLanguage,
                 systemLocale = systemJvmLocale,
             )
+            startup.trace("accounts")
 
             // Singleton construction scans storage and creates clients; keep it off the EDT.
             SongCacheManager.cacheDir
+            startup.trace("cache")
             PlayerState.player
+            startup.trace("player")
             LibraryState.downloadStates
             // Create these snapshot states before the full UI composes: if a background coroutine creates them while a
             // composition reads them for the first time, Compose rejects states newer than its snapshot and crashes.
@@ -673,6 +679,7 @@ private fun runDesktopApp(args: Array<String>) {
             LyricsState.currentLyricsEntries
             HomeState.setLikedSongsName(runBlocking { getString(Res.string.liked_songs) })
             ListenTogetherState.initialize()
+            startup.trace("listen-together")
             if (OsUtil.isWindows) {
                 listOf("previous.ico", "play.ico", "pause.ico", "next.ico").forEach { IconResources.toTempFile(it) }
             }
@@ -931,7 +938,7 @@ private fun runDesktopApp(args: Array<String>) {
             if (!backendReady) {
                 DesktopDensityProvider {
                     MetrolistTheme(seedColor = UiState.seedColor) {
-                        WindowsWindowBackground(MaterialTheme.colorScheme.background)
+                        WindowsWindowBackground(Color.Black)
                         val shell: @Composable () -> Unit = {
                             // XMB Music: the XMB's sky while the app starts.
                             XmbBackdropScreen(

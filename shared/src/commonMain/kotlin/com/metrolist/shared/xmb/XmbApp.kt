@@ -152,6 +152,7 @@ import com.metrolist.shared.xmb.bar.XmbBarGeometry
 import com.metrolist.shared.xmb.bar.XmbLevelView
 import com.metrolist.shared.xmb.bar.XmbTaps
 import com.metrolist.shared.xmb.bar.rememberXmbRowStyles
+import com.metrolist.shared.xmb.logs.XmbLogBook
 import com.metrolist.shared.xmb.nav.XmbAccountInfo
 import com.metrolist.shared.xmb.nav.XmbAction
 import com.metrolist.shared.xmb.nav.XmbCategoryId
@@ -289,7 +290,9 @@ fun XmbApp(
     LaunchedEffect(platformSounds, prefs.menuSoundVolume) { platformSounds.setVolume(prefs.menuSoundVolume) }
     val now = rememberXmbTime(time)
     val fontFamily = rememberXmbFontFamily()
-    val motion = remember { XmbWaveMotion() }
+    // One sky for every screen: the startup sky hands over without the wave restarting.
+    val skyClaim = rememberXmbSkyClaim()
+    val motion = XmbSky.motion
     var fullScreen by remember { mutableStateOf(initialFullScreen) }
     val visualizerMode = fullScreen as? XmbFullScreen.Visualizer
     // The visualizer on screen, kept while it fades out; Random avoids it, Auto-cycle starts from it.
@@ -307,7 +310,11 @@ fun XmbApp(
     val audio = rememberVisualizerAudio(active = visualizerMode != null && animate)
     val waveSpeed by rememberUpdatedState(prefs.waveSpeed)
     val frameRate by rememberUpdatedState(prefs.frameRate)
-    val seconds = rememberAnimationSeconds(animate, motion, audio, { frameRate }) { waveSpeed }
+    val seconds = rememberAnimationSeconds(animate, skyClaim, motion, audio, { frameRate }) { waveSpeed }
+    LaunchedEffect(Unit) {
+        withFrameMillis {}
+        XmbLogBook.i("Startup", "XMB menu drawn")
+    }
     SideEffect { setRibbonPasses(prefs.visualizerQuality.ribbonPasses) }
     // The full-screen visualizer's track overlay shows until this time, then fades.
     var overlayUntil by remember { mutableFloatStateOf(VISUALIZER_OVERLAY_SECONDS) }
@@ -467,6 +474,11 @@ fun XmbApp(
             recordShortcut = {
                 recording = it
                 recordingRefused = false
+            },
+            logs = services?.logs,
+            toast = { message ->
+                toast = message
+                toastUntil = seconds.floatValue + TOAST_SECONDS
             },
         )
     val listState =
@@ -1949,12 +1961,13 @@ private fun rememberXmbTime(source: (() -> XmbTime)?): XmbTime {
 @Composable
 private fun rememberAnimationSeconds(
     animate: Boolean,
+    skyClaim: Any,
     motion: XmbWaveMotion,
     audio: VisualizerAudio,
     frameRate: () -> Int,
     waveSpeed: () -> Float,
 ): MutableFloatState {
-    val seconds = remember { mutableFloatStateOf(0f) }
+    val seconds = remember { mutableFloatStateOf(XmbSky.seconds) }
     val visibility = LocalVisualWorkActive.current
     LaunchedEffect(animate, visibility) {
         if (!animate) return@LaunchedEffect
@@ -1966,8 +1979,12 @@ private fun rememberAnimationSeconds(
                     // At 30 frames a second, every other display frame is skipped (nothing redraws).
                     if (frameRate() < 60 && it - origin - (seconds.floatValue * 1000f).toLong() < HALF_RATE_MS) return@withFrameMillis
                     val next = (it - origin) / 1000f
-                    // Wave speed (Theme Settings) scales the home wave's clock.
-                    motion.advance((next - seconds.floatValue) * waveSpeed())
+                    // Wave speed (Theme Settings) scales the home wave's clock. A notice drawn over
+                    // the menu with its own sky moves the wave while it's shown.
+                    if (XmbSky.drives(skyClaim)) {
+                        motion.advance((next - seconds.floatValue) * waveSpeed())
+                        XmbSky.seconds = next
+                    }
                     audio.step(next - seconds.floatValue)
                     seconds.floatValue = next
                 }
