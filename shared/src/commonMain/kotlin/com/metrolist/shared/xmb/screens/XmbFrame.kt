@@ -46,8 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.back
 import com.metrolist.shared.visualizer.VisualizerAudio
-import com.metrolist.shared.visualizer.background.XmbWaveMotion
 import com.metrolist.shared.visualizer.waves.XmbBackdrop
+import com.metrolist.shared.xmb.XmbSky
 import com.metrolist.shared.xmb.XmbTime
 import com.metrolist.shared.xmb.bar.LocalXmbTaps
 import com.metrolist.shared.xmb.bar.XmbTaps
@@ -55,6 +55,7 @@ import com.metrolist.shared.xmb.nav.XmbAction
 import com.metrolist.shared.xmb.nav.XmbNotice
 import com.metrolist.shared.xmb.nav.reduce
 import com.metrolist.shared.xmb.nav.xmbActionFor
+import com.metrolist.shared.xmb.rememberXmbSkyClaim
 import com.metrolist.shared.xmb.settings.XmbPrefs
 import com.metrolist.shared.xmb.theme.XmbMetrics
 import com.metrolist.shared.xmb.theme.rememberXmbFontFamily
@@ -77,15 +78,20 @@ fun XmbBackdropScreen(
 ) {
     val fontFamily = rememberXmbFontFamily()
     val prefs = XmbPrefs.current()
-    val motion = remember { XmbWaveMotion() }
+    // The sky carries on from the screen before (the startup sky, the menu) instead of restarting.
+    val claim = rememberXmbSkyClaim()
+    val motion = XmbSky.motion
     val audio = remember { VisualizerAudio() }
-    var seconds by remember { mutableFloatStateOf(0f) }
+    var seconds by remember { mutableFloatStateOf(XmbSky.seconds) }
     LaunchedEffect(Unit) {
-        val start = withFrameMillis { it }
+        val origin = withFrameMillis { it } - (seconds * 1000f).toLong()
         while (true) {
             withFrameMillis { now ->
-                val next = (now - start) / 1000f
-                motion.advance(next - seconds)
+                val next = (now - origin) / 1000f
+                if (XmbSky.drives(claim)) {
+                    motion.advance(next - seconds)
+                    XmbSky.seconds = next
+                }
                 seconds = next
             }
         }

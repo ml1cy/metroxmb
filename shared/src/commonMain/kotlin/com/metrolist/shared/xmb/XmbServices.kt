@@ -16,6 +16,7 @@ import com.metrolist.shared.ui.settings.SharedSettingsHost
 import com.metrolist.shared.xmb.adapters.XmbMusicSource
 import com.metrolist.shared.xmb.adapters.XmbPlaylists
 import com.metrolist.shared.xmb.adapters.XmbSearch
+import com.metrolist.shared.xmb.logs.XmbLogs
 import com.metrolist.shared.xmb.settings.XmbSystemPages
 import kotlinx.coroutines.flow.StateFlow
 
@@ -130,4 +131,6 @@ class XmbServices(
     val recognition: XmbRecognition? = null,
     val volume: XmbVolume? = null,
     val wallpaper: XmbWallpaper? = null,
+    /** Export and log files for Settings > Logs; null leaves the page to the recent entries. */
+    val logs: XmbLogs? = null,
 )

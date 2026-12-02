@@ -162,6 +162,7 @@ internal fun XmbDesktopHost(checkDarkMode: (Boolean) -> Unit) {
                     wallpaper = DesktopXmbWallpaper,
                     deviceConnect = DesktopDeviceConnect.manager,
                     playlists = DatabaseXmbPlaylists(GlobalContext.get().get<MusicDatabase>()),
+                    logs = DesktopXmbLogs,
                 )
             }
         DesktopPageBoundTokenHost(GlobalContext.get().get<DesktopPageBoundTokenRuntime>())

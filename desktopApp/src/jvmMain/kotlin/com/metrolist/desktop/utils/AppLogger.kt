@@ -8,6 +8,7 @@ package com.metrolist.desktop.utils
 import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.utils.LogBridge
 import com.metrolist.shared.utils.XdgUtils
+import com.metrolist.shared.xmb.logs.XmbLogBook
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -212,6 +213,11 @@ object AppLogger {
         throwable: Throwable? = null,
         consoleTarget: PrintStream? = null,
     ) {
+        // XMB Music: the XMB's Logs page keeps recent entries in memory, whether or not
+        // diagnostic logging writes them to a file.
+        if (level != Level.VERBOSE) {
+            XmbLogBook.add(if (level == Level.WARNING) "WARN" else level.name, tag, message, throwable)
+        }
         if (!isInitialized.get()) return
         if (!detailedLoggingEnabled.get() && level < Level.WARNING) return
 
