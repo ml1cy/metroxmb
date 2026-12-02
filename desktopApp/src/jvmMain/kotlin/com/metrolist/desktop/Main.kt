@@ -782,6 +782,7 @@ private fun runDesktopApp(args: Array<String>) {
     applicationScope.launch(Dispatchers.IO) { ThemeUtils.observeSystemTheme() }
     startupJob = applicationScope.launch { initializeBackend() }
 
+    startup.trace("ui-start")
     application {
         if (!uiVisible) {
             SideEffect { uiDisposed.complete(Unit) }
@@ -925,8 +926,10 @@ private fun runDesktopApp(args: Array<String>) {
             transparent = false,
             icon = dynamicIcon,
         ) {
+            if (!startup.windowShown.isCompleted) SideEffect { startup.traceOnce("window-composed") }
             LaunchedEffect(window) {
                 while (!window.isShowing) delay(16L)
+                startup.traceOnce("window-shown")
                 startup.windowShown.complete(Unit)
                 startup.firstFrame.await()
                 AppLogger.info(

@@ -215,7 +215,8 @@ object AppLogger {
     ) {
         // XMB Music: the XMB's Logs page keeps recent entries in memory, whether or not
         // diagnostic logging writes them to a file.
-        if (level != Level.VERBOSE) {
+        // FFmpeg's info lines come in fragments (one per token) and would crowd out the rest.
+        if (level != Level.VERBOSE && !(tag == "FFmpeg" && level < Level.WARNING)) {
             XmbLogBook.add(if (level == Level.WARNING) "WARN" else level.name, tag, message, throwable)
         }
         if (!isInitialized.get()) return
