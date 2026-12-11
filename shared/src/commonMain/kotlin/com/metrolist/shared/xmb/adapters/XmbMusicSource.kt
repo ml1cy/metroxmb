@@ -22,10 +22,13 @@ import com.metrolist.shared.viewmodels.HomeViewModel
 import com.metrolist.shared.viewmodels.LibraryViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /** A drill-down list's rows and whether they're still loading or failed. */
@@ -236,6 +239,11 @@ class DefaultXmbMusicSource(
             Logger.w(TAG, "Could not load XMB list ${list.key}: $error")
             emit(XmbListState.failed)
         }
+            // Mapping a long list (an account's playlists, search results, thousands of liked
+            // songs) to rows happens off the UI thread, and a repeat of the same rows (Home's
+            // state emits on every loading step) doesn't redraw the list.
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
 
     private fun playlist(playlist: PlaylistItem): Flow<XmbListState> {
         val builtin = BuiltinPlaylist.fromId(playlist.id)

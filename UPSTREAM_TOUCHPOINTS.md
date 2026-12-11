@@ -54,3 +54,24 @@ the `desktop/xmb` host) aren't listed.
 | `androidApp/src/main/kotlin/com/metrolist/android/App.kt` | Plants `XmbLogTree` (every build) and logs how long after process start the app was created | Feeds the XMB's Logs page. Keep on merges |
 | `desktopApp/src/jvmMain/kotlin/com/metrolist/desktop/window/WindowsWindowFrame.kt` | Uses the window's `LocalWindowsFrame` procedure (made in `Main.kt` before the window is first shown) instead of creating its own, filling in its hit test and insets | The startup sky and the XMB share one title-bar-less frame, so the window doesn't switch style (and surface) when the XMB takes over. On merges keep the `shared` branch |
 | `desktopApp/src/jvmMain/kotlin/com/metrolist/desktop/Main.kt` (window) | Creates `WindowsFrameHolder` in the window's first composition (Windows 10+), provides it to the app content; a window saved full screen or maximized is created at those bounds (`windowStartBounds`), and the first return to a normal window restores the saved size | No title bar flash, jump or white/black strips at startup. Keep on merges |
+
+## Upstream 14.1 merge (41fa0a1)
+
+| Path | Change | Reason / on future merges |
+|---|---|---|
+| `desktopApp/.../Main.kt` | Startup (`runDesktopApp`), shutdown, signal and helper functions taken from upstream 14.1 (concurrent backend init, `PlayerState.onDependenciesReady/onSessionReady`, automatic backups, cache reconciliation), with our startup traces. Kept our Compose `application`/`Window` (not upstream's `desktopApplication`/`DesktopWindow`); `rememberDesktopFrameScope()` adapts it for `DesktopDensityProvider`, `WindowVisibility` (now also pauses when minimized or in the tray) and `WindowFrame`; the tray gets a `DesktopApplicationScope` built from the AWT scope. Linux always uses X11/XWayland (upstream's native Wayland backend makes AWT headless); crash recovery always shows the XMB crash window | The XMB draws in AWT windows. Port upstream's non-UI startup changes; keep the window code |
+| `desktopApp/.../utils/ComposeTrayManager.kt` | Upstream's tray (new tray library) with Settings and the artist entry opening the XMB, no mini player entry | Re-apply these three edits |
+| `desktopApp/.../web/DesktopWebView.kt` | No stock error dialog (`reportFailure` kept, unused); the XMB reports a missing web runtime | Keep |
+| `desktopApp/.../window/WindowsWindowFrame.kt` | Shared frame (`LocalWindowsFrame`) kept; hit test passes upstream's overlay hit test | Keep |
+| `desktopApp/.../xmb/DesktopXmbSystem.kt`, `DesktopXmbSettings.kt` | Discord settings callback calls `updateDiscordRpc`; `AUTO_DOWNLOAD_SAVED_COLLECTIONS` handled; backup reschedules automatic backups | Follows upstream API |
+| `androidApp/.../xmb/AndroidIntegrationsHost.kt` | Passes `isLoading` and upstream's Car Lights settings | Keep in sync with upstream's integrations host |
+| `androidApp/.../xmb/XmbLoginScreen.kt` | Upstream's hardened auth extraction (music.youtube.com only, config via `evaluateJavascript`) and navigation logging | Port login fixes |
+| `androidApp/.../ui/screens/CrashActivity.kt` | XMB crash notice; `ACTION_UPDATES` kept for upstream's update notifications | Keep |
+| `androidApp/.../ui/player/MusicVideoSurface.kt` | No `LocalPlayerPositionActive` (only the deleted stock player provided it) | Keep |
+| `shared/.../ui/settings/SharedIntegrationsScreen.kt` | `xmbScrobbleSignIn` covers Last.fm, ListenBrainz (configured server), Sonosphere and Teal.fm; unused `DiscordPresencePreview` removed | Follow upstream's login dialog logic |
+| `shared/.../ui/screens/LibraryItems.kt`, `HomeShelfBuilder.kt` | Synced with upstream (`DOWNLOADED`/`LIKED` filters, downloaded sort, artist aliases; `HomeShelf.legacyVisibilityKey`, `excludedItemIds`) | Re-sync with upstream's `LibraryContent.kt` / `HomeContent.kt` |
+| `shared/.../ui/onboarding/OnboardingContent.kt` | Expanded-width breakpoint as 840 dp (upstream's scaffold is deleted) | Keep |
+| `shared/.../equalizer/AudioSpectrumMeter.kt` | Our `frameLevels` set inside upstream's new lock/generation check | Keep both |
+| `shared/.../xmb/*` | Upstream API changes: `SettingsPageId.SCROBBLING`/`CAR_LIGHTS`, session notice is a `StateFlow`, new EQ presets, nullable server names, no AI detector model | — |
+| Deleted new upstream files | Wrapped (all source sets, `wrapped_flex.ttf`), `SupportPrompt`, `AddSongSources`, `CollapsingTopAppBar`, `DynamicNotificationPill`, `ModalSheetWindowState`, `PlayerControlRipple`, `PlaylistDeleteConfirmation`, `TotalDurationText`, `UnavailableSongSnackbar`, `PlaylistSyncAction`, `AdaptivePanes`, `ReturnYouTubeDislike`, `LastFmHistoryCache`, `MusicVideoSeekPolicy`, `AppExit`, `AppIconSelectorDialog`, `ClassicPlayerControls`, `PlaylistRenameDialogState`, the iOS app and `iosMain`, upstream CI | Only stock screens used them. On merges, delete them again |
+| `crash_uploaded` string | Upstream removed it; re-added as `xmb_crash_uploaded` | — |

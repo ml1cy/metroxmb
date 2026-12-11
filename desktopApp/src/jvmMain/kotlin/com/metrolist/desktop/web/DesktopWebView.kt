@@ -16,7 +16,7 @@ import androidx.compose.ui.Modifier
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.close
 import com.metrolist.shared.generated.resources.error_title
-import com.metrolist.shared.generated.resources.error_unknown
+import com.metrolist.shared.generated.resources.webview_runtime_unavailable
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.PopupVisibility
 import io.github.kdroidfilter.webview.web.WebView
@@ -29,7 +29,9 @@ internal fun DesktopWebView(
     state: WebViewState,
     navigator: WebViewNavigator,
     modifier: Modifier = Modifier,
+    @Suppress("UNUSED_PARAMETER") reportFailure: Boolean = true,
 ) {
+    // XMB Music: a missing web runtime is reported once by the XMB (XmbDesktopHost), not here.
     val failure by DesktopWebViewAvailability.shared.creationFailure.collectAsState()
     if (failure == null) WebView(state = state, navigator = navigator, modifier = modifier)
 }

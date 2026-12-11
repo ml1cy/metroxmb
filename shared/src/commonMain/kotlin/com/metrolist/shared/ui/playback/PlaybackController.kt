@@ -1,6 +1,7 @@
 package com.metrolist.shared.ui.playback
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.metrolist.shared.api.musicvideo.CounterpartPositionMap
 import com.metrolist.shared.cast.CastDevice
 import com.metrolist.shared.cast.CastState
 import com.metrolist.shared.model.RadioQueueChip
@@ -12,6 +13,7 @@ import com.metrolist.shared.playback.SleepTimerState
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 
 enum class PlaybackError {
     STREAM_UNAVAILABLE,
@@ -35,8 +37,11 @@ data class PlaybackUiState(
     val suggestedTracks: List<SongItem> = emptyList(),
     val sleepTimerState: SleepTimerState = SleepTimerState(),
     val isVideoModeActive: Boolean = false,
+    val retimeLyricsOnVideoMode: Boolean = true,
     val isVideoAvailable: Boolean = false,
     val isVideoResolving: Boolean = false,
+    val videoPlaybackResource: PlaybackResource? = null,
+    val videoPositionMap: CounterpartPositionMap? = null,
     val castState: CastState = CastState(),
     val castDevices: List<CastDevice> = emptyList(),
     val bufferedPositionMs: Long = 0L,
@@ -45,13 +50,17 @@ data class PlaybackUiState(
     val playbackResource: PlaybackResource? = null,
     val playbackPitch: Float = 1f,
     val isPitchProcessingAvailable: Boolean = true,
+    val canExtendQueue: Boolean = false,
 ) {
     val currentPlaybackResource: PlaybackResource?
         get() = playbackResource?.takeIf { it.videoId == currentSong?.id }
 
     fun canSkipNext(allowSuggestions: Boolean = true): Boolean =
         currentQueueIndex in queue.indices &&
-            (currentQueueIndex < queue.lastIndex || repeatMode == RepeatMode.ALL || (allowSuggestions && suggestedTracks.isNotEmpty()))
+            (
+                currentQueueIndex < queue.lastIndex || repeatMode == RepeatMode.ALL || canExtendQueue ||
+                    (allowSuggestions && suggestedTracks.isNotEmpty())
+            )
 
     val canSkipPrevious: Boolean
         get() =
@@ -61,19 +70,47 @@ data class PlaybackUiState(
 
 interface PlaybackController {
     val state: StateFlow<PlaybackUiState>
-    val listState: Flow<PlaybackListState> get() = state.listStates()
+    val presentationState: Flow<PlaybackUiState> get() = state
+    val positionFlow: StateFlow<Long>? get() = null
+    val bufferedPositionFlow: StateFlow<Long>? get() = null
+    val wrappedSoundtrackAllowed: Flow<Boolean> get() = flowOf(false)
+    val playbackVolume: StateFlow<Float>? get() = null
+
+    fun setPlaybackVolume(volume: Float) = Unit
+
+    val playbackCommandGeneration: Long get() = 0L
+    val playbackCommands: Flow<Long> get() = flowOf(0L)
+    val listState: Flow<PlaybackListState> get() = presentationState.listStates()
     val canSkipNext: Boolean get() = state.value.canSkipNext()
+    val canSkipNextFlow: Flow<Boolean>? get() = null
     val canSkipPrevious: Boolean get() = state.value.canSkipPrevious
     val supportsVideoPlayback: Boolean get() = true
     val supportsCasting: Boolean get() = true
+    val castingRequiresForeground: Boolean get() = false
+    val explicitPlaybackGeneration: Long get() = 0L
+    val playbackReplacementGeneration: Long get() = explicitPlaybackGeneration
+
+    fun reserveExplicitPlaybackGeneration(): Long = 0L
+
+    fun reserveQueueAdditionGeneration(): Long = explicitPlaybackGeneration
 
     fun currentPositionMs(): Long = state.value.positionMs
 
+    // An empty queue marks a lone song, which Android follows with its radio.
     fun play(
         song: SongItem,
-        queue: List<SongItem> = listOf(song),
+        queue: List<SongItem> = emptyList(),
         songsOnly: Boolean = false,
     )
+
+    fun playAtGeneration(
+        expectedGeneration: Long,
+        song: SongItem,
+        queue: List<SongItem> = emptyList(),
+        songsOnly: Boolean = false,
+    ) {
+        if (explicitPlaybackGeneration == expectedGeneration) play(song, queue, songsOnly)
+    }
 
     fun playQueue(
         songs: List<SongItem>,
@@ -84,11 +121,29 @@ interface PlaybackController {
         play(song, songs)
     }
 
+    fun playQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+        startIndex: Int = 0,
+        queueTitle: String? = null,
+    ) {
+        if (explicitPlaybackGeneration == expectedGeneration) playQueue(songs, startIndex, queueTitle)
+    }
+
     fun shuffleQueue(
         songs: List<SongItem>,
         queueTitle: String? = null,
         songsOnly: Boolean = false,
     )
+
+    fun shuffleQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+        queueTitle: String? = null,
+        songsOnly: Boolean = false,
+    ) {
+        if (explicitPlaybackGeneration == expectedGeneration) shuffleQueue(songs, queueTitle, songsOnly)
+    }
 
     fun togglePlayPause()
 
@@ -114,7 +169,21 @@ interface PlaybackController {
 
     fun playNext(songs: List<SongItem>)
 
+    fun playNextAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+    ) {
+        if (playbackReplacementGeneration == expectedGeneration) playNext(songs)
+    }
+
     fun addToQueue(songs: List<SongItem>)
+
+    fun addToQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+    ) {
+        if (playbackReplacementGeneration == expectedGeneration) addToQueue(songs)
+    }
 
     fun playQueueIndex(index: Int) {
         val snapshot = state.value
@@ -129,7 +198,12 @@ interface PlaybackController {
 
     fun removeQueueItems(indices: Set<Int>): QueueRemoval? = null
 
+    /** Non-null when the controller owns the active Undo batch. */
+    fun pendingQueueRemovals(): List<QueueRemoval>? = null
+
     fun restoreQueueItems(removals: List<QueueRemoval>) = Unit
+
+    fun discardQueueUndo(removals: List<QueueRemoval>) = Unit
 
     fun moveQueueItem(
         from: Int,
@@ -157,6 +231,10 @@ interface PlaybackController {
     fun toggleVideoMode() = Unit
 
     fun setVideoMode(wantVideo: Boolean) = Unit
+
+    fun reportVideoPlaybackFailure() = setVideoMode(false)
+
+    val addManualCastDevice: ((String) -> Unit)? get() = null
 
     fun startCastDiscovery() = Unit
 

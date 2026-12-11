@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -23,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.metrolist.android.R
 import com.metrolist.android.extensions.findActivity
+import com.metrolist.android.playback.LocalPlayerConnection
+import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.enter_fullscreen
 import com.metrolist.shared.generated.resources.enter_pip
@@ -68,8 +72,10 @@ fun MusicVideoSurface(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp,
     fillContainer: Boolean = false,
+    cropVideoToFill: Boolean = fillContainer,
     useSurfaceView: Boolean = false,
     showControls: Boolean = true,
+    showPlaceholder: Boolean = true,
     isPip: Boolean = false,
     onFullscreenClick: (() -> Unit)? = null,
     onPiPClick: (() -> Unit)? = null,
@@ -92,7 +98,7 @@ fun MusicVideoSurface(
             if (useSurfaceView) null else RoundedCornerOutlineProvider(with(density) { cornerRadius.toPx() })
         }
     val targetResizeMode =
-        if (fillContainer) {
+        if (cropVideoToFill) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         } else {
             AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -150,6 +156,15 @@ fun MusicVideoSurface(
                         reason,
                         isPip,
                     )
+                    // Replacing the current queue entry with its music-video counterpart updates the session mediaId
+                    // after the first video frame has already rendered on this surface; keep the frame visible.
+                    if (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                        hasFrame &&
+                        effectivePlayer?.playbackState == Player.STATE_READY
+                    ) {
+                        return
+                    }
                     hasFrame = false
                     videoAspectRatio = null
                 }
@@ -216,6 +231,14 @@ fun MusicVideoSurface(
 
     if (effectivePlayer == null) return
 
+    val connection = checkNotNull(LocalPlayerConnection.current)
+    val wantsPlayback by connection.wantsPlaybackState.collectAsState()
+    val playbackState by connection.playbackState.collectAsState()
+    val castState by connection.castState.collectAsState()
+    val keepScreenOn =
+        wantsPlayback && playbackState != PlayerConnection.PlaybackState.IDLE &&
+            playbackState != PlayerConnection.PlaybackState.ENDED && !castState.isConnected
+
     val shape = if (useSurfaceView) null else RoundedCornerShape(cornerRadius)
     val targetLayoutId =
         if (useSurfaceView) {
@@ -228,15 +251,15 @@ fun MusicVideoSurface(
         modifier =
             modifier
                 .then(
-                    if (!fillContainer && !useSurfaceView) {
-                        Modifier.aspectRatio(musicVideoContainerAspectRatio(videoAspectRatio))
+                    if (!cropVideoToFill && !useSurfaceView) {
+                        Modifier.wrapContentSize().aspectRatio(musicVideoContainerAspectRatio(videoAspectRatio))
                     } else {
                         Modifier
                     },
                 ).then(if (shape != null) Modifier.clip(shape) else Modifier)
-                .background(Color.Black),
+                .then(if (showPlaceholder) Modifier.background(Color.Black) else Modifier),
     ) {
-        if (videoAlpha < 1f) {
+        if (showPlaceholder && videoAlpha < 1f) {
             AsyncImage(
                 url = artworkUrl,
                 contentDescription = null,
@@ -264,6 +287,7 @@ fun MusicVideoSurface(
                     }
             },
             update = { view ->
+                view.keepScreenOn = keepScreenOn
                 if (view.resizeMode != targetResizeMode) {
                     view.resizeMode = targetResizeMode
                 }
@@ -305,7 +329,7 @@ fun MusicVideoSurface(
                 Modifier
                     .fillMaxSize()
                     .then(if (shape != null) Modifier.clip(shape) else Modifier)
-                    .alpha(videoAlpha),
+                    .alpha(if (showPlaceholder) videoAlpha else 0f),
         )
 
         if (showControls && isVideoReady) {

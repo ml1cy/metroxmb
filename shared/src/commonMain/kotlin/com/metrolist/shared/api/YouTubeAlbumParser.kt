@@ -4,6 +4,7 @@ import com.metrolist.innertubex.models.response.BrowseResponse
 import com.metrolist.shared.api.YouTubeResponseParser.browseId
 import com.metrolist.shared.api.YouTubeResponseParser.descriptionRunsToTextWithUrls
 import com.metrolist.shared.api.YouTubeResponseParser.parseItem
+import com.metrolist.shared.api.YouTubeResponseParser.tabSectionList
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistTiny
 import kotlinx.serialization.json.JsonArray
@@ -57,18 +58,12 @@ internal object YouTubeAlbumParser {
                     ?.jsonPrimitive
                     ?.contentOrNull
 
-        if (playlistId == null) return null
+        if (playlistId == null && !albumId.startsWith("FEmusic_library_privately_owned_release")) return null
 
         val header =
             response.contents
                 ?.twoColumnBrowseResultsRenderer
-                ?.let { it["tabs"]?.jsonArray?.getOrNull(0)?.jsonObject }
-                ?.get("tabRenderer")
-                ?.jsonObject
-                ?.get("content")
-                ?.jsonObject
-                ?.get("sectionListRenderer")
-                ?.jsonObject
+                ?.tabSectionList()
                 ?.get("contents")
                 ?.jsonArray
                 ?.getOrNull(0)
@@ -76,6 +71,9 @@ internal object YouTubeAlbumParser {
                 ?.get("musicResponsiveHeaderRenderer")
                 ?.jsonObject
                 ?: response.header?.musicDetailHeaderRenderer
+                ?: response.header?.musicResponsiveHeaderRenderer
+
+        if (header == null && playlistId == null) return null
 
         val title =
             header

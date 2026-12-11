@@ -25,19 +25,27 @@ import com.metrolist.innertubex.sabr.SabrProtocolException
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.IncompleteAudioDownloadException
+import com.metrolist.shared.playback.findPlaybackHttpStatusCode
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.storage.DownloadedPlaylists
 import com.metrolist.shared.storage.trackedDownloadPlaylistId
 import com.metrolist.shared.youtube.extraction.models.toContentHints
+import com.metrolist.shared.youtube.playback.PlaybackEventKind
+import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import com.metrolist.shared.youtube.playback.PlaybackResource
+import com.metrolist.shared.youtube.playback.WebPoTokenHealth
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -141,7 +149,7 @@ class SongDownloadManager(
 
     suspend fun download(song: SongItem): Boolean =
         withContext(Dispatchers.IO) {
-            if (song.id.isBlank() || audioCacheManager.isDownloaded(song.id)) return@withContext false
+            if (song.id.isBlank() || audioCacheManager.isDownloaded(song.id, readSpanProbe = true)) return@withContext false
             val added = enqueue(listOf(song))
             persistence.flush()
             if (added == 0) return@withContext false
@@ -197,8 +205,6 @@ class SongDownloadManager(
             }
             added
         }
-
-    internal fun trackedPlaylistIds(): Set<String> = synchronized(queueLock) { readTrackedPlaylistIds() }
 
     fun isTrackingPlaylist(playlistId: String): Boolean = DownloadedPlaylists.contains(playlistId)
 
@@ -259,25 +265,45 @@ class SongDownloadManager(
                 if (currentState == null || currentState == DownloadQueueState.CANCELLED || currentState == DownloadQueueState.PAUSED) {
                     return@withContext true
                 }
-                if (audioCacheManager.isDownloaded(song.id)) {
+                if (audioCacheManager.isDownloaded(song.id, readSpanProbe = true)) {
                     updateRequest(song.id) { it.copy(state = DownloadQueueState.COMPLETED, updatedAt = System.currentTimeMillis()) }
                     return@withContext true
                 }
                 showAggregateNotification(force = true)
+                PlaybackEventLog.info(PlaybackEventKind.OTHER, "Starting queued audio download.", videoId = song.id)
                 transferStarted = true
-                downloadWithResourceRefresh(
-                    resolve = { refresh -> resolve(song, refresh) },
-                    isCancelled = { task.control.isCancelled },
-                ) { resource ->
-                    audioCacheManager.downloadSong(
-                        song = song,
-                        resource = resource,
-                        control = task.control,
-                    ) { downloadedBytes, totalBytes ->
-                        task.downloadedBytes = downloadedBytes
-                        task.totalBytes = totalBytes
-                        publishProgress(task)
-                        showAggregateNotification()
+                val onProgress: (Long, Long?) -> Unit = { downloadedBytes, totalBytes ->
+                    task.downloadedBytes = downloadedBytes
+                    task.totalBytes = totalBytes
+                    publishProgress(task)
+                    showAggregateNotification()
+                }
+                if (!downloadFromCache(song, task.control, onProgress)) {
+                    downloadWithResourceRefresh(
+                        resolve = { refresh -> withAudioDownloadControl(task.control) { resolve(song, refresh) } },
+                        isCancelled = { task.control.isCancelled },
+                    ) { resource ->
+                        try {
+                            audioCacheManager.downloadSong(
+                                song = song,
+                                resource = resource,
+                                control = task.control,
+                                onProgress = onProgress,
+                            )
+                        } catch (error: DownloadTransferException) {
+                            if (!task.control.isCancelled) {
+                                error.findPlaybackHttpStatusCode()?.takeIf { it in 400..599 }?.let { status ->
+                                    GlobalYouTubeRepository.streamResolver?.reportPlaybackFailure(
+                                        resource.videoId,
+                                        resource.clientName,
+                                        status,
+                                        resource.profileId,
+                                        song.toContentHints().forAudioDownload(),
+                                    )
+                                }
+                            }
+                            throw error
+                        }
                     }
                 }
                 synchronized(queueLock) {
@@ -294,7 +320,8 @@ class SongDownloadManager(
                     showAggregateNotification(force = true)
                 }
             } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                // A cancelled resolver flight must not cancel the queue worker while its own job is still active.
+                currentCoroutineContext().ensureActive()
                 synchronized(queueLock) {
                     if (!task.control.isCancelled) {
                         updateRequestLocked(song.id) {
@@ -308,6 +335,9 @@ class SongDownloadManager(
                     }
                     showAggregateNotification(force = true)
                     Timber.tag(TAG).w(e, "download failed songId=%s", song.id)
+                    if (!task.control.isCancelled) {
+                        PlaybackEventLog.error(PlaybackEventKind.OTHER, "Queued audio download failed.", videoId = song.id, error = e)
+                    }
                 }
             } finally {
                 val removeCancelledDownload =
@@ -437,19 +467,35 @@ class SongDownloadManager(
         requestState.value = requests
         persistence.submit(requests)
         updateCompletionNotification(requests)
-        if (requests.any { it.state == DownloadQueueState.PAUSED } && requests.none { it.state.isRunnable }) {
+        if (isDownloadQueuePaused(requests)) {
             notify(PAUSED_NOTIFICATION_ID, aggregateNotification())
         } else {
             NotificationManagerCompat.from(context).cancel(PAUSED_NOTIFICATION_ID)
         }
     }
 
+    // A complete cache entry needs no stream, so it downloads offline too; a failed copy falls back to downloading.
+    private suspend fun downloadFromCache(
+        song: SongItem,
+        control: AudioDownloadControl,
+        onProgress: (Long, Long?) -> Unit,
+    ): Boolean =
+        try {
+            audioCacheManager.downloadCachedSong(song, control, onProgress)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (control.isCancelled) throw e
+            Timber.tag(TAG).w(e, "cached audio could not be saved as a download songId=%s", song.id)
+            false
+        }
+
     private suspend fun resolvePlaybackResource(
         song: SongItem,
         refresh: Boolean,
     ): PlaybackResource? {
         val resolver = GlobalYouTubeRepository.streamResolver ?: return null
-        val hints = song.toContentHints().forAudioDownload(preferSabr = refresh)
+        val hints = song.toContentHints().forAudioDownload(preferSabr = refresh && !WebPoTokenHealth.tokensRejected())
         val quality = playbackAudioQuality()
         return resolver.resolveRemote(song.id, hints, quality, sourceSong = song, refresh = refresh)
     }
@@ -460,7 +506,7 @@ class SongDownloadManager(
         val failedCount = requests.count { it.state == DownloadQueueState.FAILED }
         val running = requests.firstOrNull { it.state == DownloadQueueState.RUNNING }
         val activeTask = running?.let { activeDownloads[it.song.id] }
-        val paused = requests.any { it.state == DownloadQueueState.PAUSED } && running == null
+        val paused = isDownloadQueuePaused(requests)
         val currentPercent =
             activeTask?.totalBytes?.takeIf { it > 0L }?.let {
                 ((activeTask.downloadedBytes * 100) / it).coerceIn(0L, 100L).toInt()
@@ -614,9 +660,8 @@ internal suspend fun <T : Any> downloadWithResourceRefresh(
         val resource =
             try {
                 requireNotNull(resolve(attempt > 0)) { "No playback resource available" }
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 if (isCancelled()) throw e
                 lastFailure = e
                 return@repeat
@@ -624,19 +669,16 @@ internal suspend fun <T : Any> downloadWithResourceRefresh(
         try {
             download(resource)
             return
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
-            if (isCancelled() || e !is DownloadTransferException) throw e
+            currentCoroutineContext().ensureActive()
+            if (isCancelled() || (e !is DownloadTransferException && e !is CancellationException)) throw e
             lastFailure = e
         }
     }
     throw checkNotNull(lastFailure)
 }
 
-internal fun trackablePlaylistId(playlistId: String): String? = trackedDownloadPlaylistId(playlistId)
-
-private const val DOWNLOAD_RESOURCE_ATTEMPTS = 2
+private const val DOWNLOAD_RESOURCE_ATTEMPTS = 3
 
 internal fun pendingPlaylistDownloads(
     songs: List<SongItem>,
@@ -747,7 +789,7 @@ internal fun mergeDownloadQueue(
     val requests = queue.toMutableList()
     val indexes = mutableMapOf<String, Int>()
     requests.forEachIndexed { index, request -> indexes.putIfAbsent(request.song.id, index) }
-    songs.filterNot { it.isUnavailable }.forEach { song ->
+    songs.filterNot { it.isUnavailable || it.isLocal }.forEach { song ->
         val index = indexes[song.id]
         val request = DownloadRequest(song = song, enqueuedAt = enqueuedAt)
         if (index == null) {
@@ -785,6 +827,9 @@ internal enum class DownloadQueueState {
 internal val DownloadQueueState.isRunnable: Boolean
     get() = this == DownloadQueueState.QUEUED || this == DownloadQueueState.RUNNING
 
+internal fun isDownloadQueuePaused(requests: List<DownloadRequest>): Boolean =
+    requests.any { it.state == DownloadQueueState.PAUSED } && requests.none { it.state.isRunnable }
+
 internal val DownloadQueueState.isTerminal: Boolean
     get() = this == DownloadQueueState.FAILED || this == DownloadQueueState.COMPLETED
 
@@ -808,7 +853,10 @@ internal fun downloadFailureCode(error: Throwable): DownloadFailureCode {
 
         causes.any { it is SecurityException } -> DownloadFailureCode.STORAGE_ACCESS
 
-        causes.any { it is SocketException || it is SocketTimeoutException || it is UnknownHostException } -> DownloadFailureCode.NETWORK
+        causes.any {
+            it is SocketException || it is SocketTimeoutException || it is UnknownHostException ||
+                it is HttpRequestTimeoutException || it is TimeoutCancellationException
+        } -> DownloadFailureCode.NETWORK
 
         causes.any {
             it is IncompleteAudioDownloadException || it is SabrProtocolException ||

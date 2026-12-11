@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import com.metrolist.innertubex.extraction.strategy.PlaybackClientCatalog
 import com.metrolist.shared.BuildConfig
+import com.metrolist.shared.backup.AutoBackupFrequency
 import com.metrolist.shared.equalizer.EqualizerPreset
 import com.metrolist.shared.equalizer.EqualizerProfiles
 import com.metrolist.shared.equalizer.MAX_AUDIO_BOOST_DB
@@ -20,6 +21,12 @@ import com.metrolist.shared.equalizer.bandsByFrequency
 import com.metrolist.shared.equalizer.supportsGain
 import com.metrolist.shared.equalizer.withAdjustedGain
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.automatic_backup
+import com.metrolist.shared.generated.resources.automatic_backup_daily
+import com.metrolist.shared.generated.resources.automatic_backup_description
+import com.metrolist.shared.generated.resources.automatic_backup_frequency
+import com.metrolist.shared.generated.resources.automatic_backup_monthly
+import com.metrolist.shared.generated.resources.automatic_backup_weekly
 import com.metrolist.shared.generated.resources.backup_create_failed
 import com.metrolist.shared.generated.resources.backup_created
 import com.metrolist.shared.generated.resources.backup_sensitive_message
@@ -65,8 +72,13 @@ import com.metrolist.shared.generated.resources.max_animated_artwork_cache_size
 import com.metrolist.shared.generated.resources.max_image_cache_size
 import com.metrolist.shared.generated.resources.max_song_cache_size
 import com.metrolist.shared.generated.resources.metroeq
+import com.metrolist.shared.generated.resources.metroeq_preset_acoustic
 import com.metrolist.shared.generated.resources.metroeq_preset_bass
+import com.metrolist.shared.generated.resources.metroeq_preset_commute
+import com.metrolist.shared.generated.resources.metroeq_preset_electronic
 import com.metrolist.shared.generated.resources.metroeq_preset_flat
+import com.metrolist.shared.generated.resources.metroeq_preset_loudness
+import com.metrolist.shared.generated.resources.metroeq_preset_pop
 import com.metrolist.shared.generated.resources.metroeq_preset_rock
 import com.metrolist.shared.generated.resources.metroeq_preset_treble
 import com.metrolist.shared.generated.resources.metroeq_preset_v_shape
@@ -160,6 +172,9 @@ interface XmbBackup {
 
     /** Restores a backup; the app may restart to load it. */
     fun restore(done: (Boolean?) -> Unit)
+
+    /** Automatic backups were turned on or off, or their frequency changed: reschedule them. */
+    fun automaticBackupChanged() = Unit
 }
 
 /** The platform side of the XMB's own versions of the stock settings pages. */
@@ -530,6 +545,45 @@ private fun storageRows(
     }
 }
 
+/** Upstream's automatic backups (daily, weekly or monthly, kept in the app's backup folder). */
+@Composable
+private fun automaticBackupRows(backup: XmbBackup): List<SettingsItemRegistration> {
+    val settings = Settings.shared
+    val frequencies =
+        listOf(
+            AutoBackupFrequency.DAILY to stringResource(Res.string.automatic_backup_daily),
+            AutoBackupFrequency.WEEKLY to stringResource(Res.string.automatic_backup_weekly),
+            AutoBackupFrequency.MONTHLY to stringResource(Res.string.automatic_backup_monthly),
+        )
+    val selected = AutoBackupFrequency.fromSetting(settings.autoBackupFrequency)
+    return listOf(
+        SettingsItemRegistration(
+            id = "xmb_backup_automatic",
+            title = stringResource(Res.string.automatic_backup),
+            description = stringResource(Res.string.automatic_backup_description),
+            control = SettingsControl.SWITCH,
+            checked = settings.autoBackupEnabled,
+            onCheckedChange = {
+                settings.autoBackupEnabled = it
+                backup.automaticBackupChanged()
+            },
+        ),
+        SettingsItemRegistration(
+            id = "xmb_backup_frequency",
+            title = stringResource(Res.string.automatic_backup_frequency),
+            control = SettingsControl.CHOICE,
+            enabled = settings.autoBackupEnabled,
+            choices = frequencies.map { (frequency, label) -> SettingsChoice(frequency.name, label) },
+            selectedChoiceId = selected.name,
+            valueLabel = frequencies.firstOrNull { it.first == selected }?.second,
+            onChoiceSelected = {
+                settings.autoBackupFrequency = it
+                backup.automaticBackupChanged()
+            },
+        ),
+    )
+}
+
 @Composable
 private fun backupRows(
     backup: XmbBackup,
@@ -557,7 +611,7 @@ private fun backupRows(
             confirmationMessage = stringResource(Res.string.restore_replaces_data),
             onClick = { backup.restore { ok -> if (ok == false) hooks.toast(restoreFailed) } },
         ),
-    ) +
+    ) + automaticBackupRows(backup) +
         listOfNotNull(
             playlistImport?.let { importer ->
                 val text =
@@ -584,10 +638,15 @@ private fun presetName(preset: EqualizerPreset): String =
     stringResource(
         when (preset) {
             EqualizerPreset.FLAT -> Res.string.metroeq_preset_flat
+            EqualizerPreset.COMMUTE -> Res.string.metroeq_preset_commute
             EqualizerPreset.BASS -> Res.string.metroeq_preset_bass
             EqualizerPreset.TREBLE -> Res.string.metroeq_preset_treble
             EqualizerPreset.VOCAL -> Res.string.metroeq_preset_vocal
+            EqualizerPreset.POP -> Res.string.metroeq_preset_pop
             EqualizerPreset.ROCK -> Res.string.metroeq_preset_rock
+            EqualizerPreset.ELECTRONIC -> Res.string.metroeq_preset_electronic
+            EqualizerPreset.ACOUSTIC -> Res.string.metroeq_preset_acoustic
+            EqualizerPreset.LOUDNESS -> Res.string.metroeq_preset_loudness
             EqualizerPreset.V_SHAPE -> Res.string.metroeq_preset_v_shape
         },
     )
@@ -680,7 +739,7 @@ private fun listenTogetherRows(manager: ListenTogetherManager): List<SettingsIte
     val unblock = stringResource(Res.string.unblock)
     val blockedTitle = stringResource(Res.string.listen_together_blocked_users)
     val serverChoices =
-        (servers.map { SettingsChoice(it.url, it.name.ifBlank { it.url }) } + SettingsChoice(serverUrl, serverUrl))
+        (servers.map { SettingsChoice(it.url, it.name?.takeIf(String::isNotBlank) ?: it.url) } + SettingsChoice(serverUrl, serverUrl))
             .distinctBy { it.id }
             .filter { it.id.isNotBlank() }
     return buildList {

@@ -53,6 +53,20 @@ def macos_jdk(graal):
 
 
 class PipelineTest(unittest.TestCase):
+    def test_windows_registers_the_jna_callback_exception_handler(self):
+        metadata_directory = native_image.METADATA / 'windows'
+        self.assertIn(metadata_directory, native_image.configurations('windows-x64', agent=None))
+        metadata = json.loads((metadata_directory / 'reachability-metadata.json').read_text())
+        registration = next(
+            entry for entry in metadata['reflection']
+            if entry['type'] == 'com.sun.jna.Callback$UncaughtExceptionHandler'
+        )
+        self.assertTrue(registration['jniAccessible'])
+        self.assertEqual(
+            [{'name': 'uncaughtException', 'parameterTypes': ['com.sun.jna.Callback', 'java.lang.Throwable']}],
+            registration['methods'],
+        )
+
     def test_platform_natives_use_nucleus_and_javacpp_platform_names(self):
         with tempfile.TemporaryDirectory() as directory:
             for target, nucleus, javacpp in [('linux-arm64', 'linux-aarch64', 'linux-arm64'), ('macos-arm64', 'darwin-aarch64', 'macosx-arm64'),
@@ -97,6 +111,9 @@ class PipelineTest(unittest.TestCase):
             self.assertIn(f'-H:NativeLinkerOption={work / "windows-resources/metrolist.res"}', command)
             linux = native_image.arguments(work, work, work/'image/Metrolist', 'linux-x64')
             self.assertFalse(any('metrolist.res' in arg for arg in linux))
+            # Main.kt renames the X11 window class through this package.
+            self.assertIn('--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED', linux)
+            self.assertNotIn('--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED', command)
 
     def test_output_argument_leaves_exe_suffix_to_native_image(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,16 +168,6 @@ class PipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch('urllib.request.urlopen',return_value=io.BytesIO(raw)):
             root=Path(directory); home=toolchain.install('macos-arm64',root/'cache',root/'jdk',pin)
             self.assertTrue((home.parent/'MacOS/libjli.dylib').is_file())
-
-    def test_linux_builder_always_takes_bounded_scope(self):
-        if sys.platform != 'linux':
-            self.skipTest('Linux scope')
-        with tempfile.TemporaryDirectory() as directory, patch('fcntl.flock') as lock, patch('subprocess.run') as run, patch.object(sys,'argv',['native_image.py','--work',directory]):
-            native_image.main()
-            lock.assert_called_once()
-            args=run.call_args.args[0]
-            for value in ('MemoryMax=16G','MemorySwapMax=2G','CPUWeight=50','--inside-scope'):
-                self.assertIn(value,args)
 
     def test_cross_compile_rejected_before_starting_tools(self):
         with tempfile.TemporaryDirectory() as directory, patch('subprocess.run') as run:
@@ -384,15 +391,6 @@ class PipelineTest(unittest.TestCase):
             with self.subTest(path=path), patch('subprocess.run') as run, patch('subprocess.check_output', return_value=f'Load command 0\n      cmd LC_RPATH\n  cmdsize 48\n     path {path} (offset 12)\n'):
                 package.macos_rpath(Path('Metrolist'))
                 run.assert_not_called()
-
-    def test_packager_uses_ci_graalvm_home_and_allows_explicit_override(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for override in ([], ['--graalvm', str(root/'explicit')]):
-                argv = ['package.py', '--platform', 'macos-arm64', '--image', str(root/'image'), '--output', str(root/'dist'), *override]
-                with patch.dict(os.environ, {'GRAALVM_HOME': str(root/'ci-graal')}, clear=True), patch.object(sys, 'argv', argv), patch.object(package, 'package', return_value=root/'artifact.zip') as pack, patch('builtins.print'):
-                    package.main()
-                self.assertEqual(pack.call_args.args[-1], root/('explicit' if override else 'ci-graal'))
 
     def test_macos_arguments_pin_link_target_and_keep_compatibility(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):

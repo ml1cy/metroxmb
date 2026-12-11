@@ -3,6 +3,8 @@ package com.metrolist.shared.model
 import com.metrolist.shared.api.PlaylistPage
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongMetadataState
+import com.metrolist.shared.utils.containsNormalized
+import com.metrolist.shared.utils.normalizeForSearch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -46,25 +48,30 @@ data class SongItem(
     val customArtist: String? = null,
     val canonicalTitle: String? = null,
     val canonicalArtists: List<ArtistTiny>? = null,
+    val originalQueueItemId: String? = null,
     val explicitness: Boolean? = null,
     override val libraryAddedAt: Long? = null,
     override val libraryUpdatedAt: Long? = null,
     val playlistLocalMappingId: Int? = null,
+    val playlistOccurrenceId: String? = null,
     val playbackPositionMs: Long? = null,
     val playbackProgressPercent: Int? = null,
     override val isUnavailable: Boolean = false,
+    val downloadedAt: Long? = null,
 ) : YTItem()
 
 val SongItem.artworkExplicitness: Boolean?
     get() = if (isExplicit) true else explicitness
 
-fun SongItem.matchesSongQuery(term: String): Boolean {
+fun SongItem.matchesSongQuery(term: String): Boolean = matchesNormalizedSongQuery(term.normalizeForSearch())
+
+fun SongItem.matchesNormalizedSongQuery(normalizedTerm: String): Boolean {
     val displayed = SongMetadataState.apply(this)
-    return displayed.title.contains(term, ignoreCase = true) ||
-        displayed.artists.any { it.name.contains(term, ignoreCase = true) } ||
-        displayed.canonicalTitle?.contains(term, ignoreCase = true) == true ||
-        displayed.canonicalArtists?.any { it.name.contains(term, ignoreCase = true) } == true ||
-        album?.name?.contains(term, ignoreCase = true) == true
+    return displayed.title.containsNormalized(normalizedTerm) ||
+        displayed.artists.any { it.name.containsNormalized(normalizedTerm) } ||
+        displayed.canonicalTitle?.containsNormalized(normalizedTerm) == true ||
+        displayed.canonicalArtists?.any { it.name.containsNormalized(normalizedTerm) } == true ||
+        album?.name?.containsNormalized(normalizedTerm) == true
 }
 
 @Serializable
@@ -201,6 +208,10 @@ fun YTItem.isAvailableOffline(cachedSongIds: Set<String>): Boolean =
         else -> true
     }
 
+// A downloaded copy plays without YouTube, so the account's regional unavailability does not apply to it.
+fun List<SongItem>.withDownloadsPlayable(downloadedSongIds: Set<String>): List<SongItem> =
+    map { if (it.isUnavailable && it.id in downloadedSongIds) it.copy(isUnavailable = false) else it }
+
 fun EpisodeItem.toSongItem(podcastTitle: String? = null): SongItem =
     SongItem(
         id = id,
@@ -258,6 +269,7 @@ data class HomeSection(
     val headerBrowseId: String? = null,
     val numItemsPerColumn: Int? = null,
     val isResponsiveList: Boolean = false,
+    val excludedItemIds: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -353,10 +365,21 @@ data class SearchSummary(
     val isTopResult: Boolean = false,
 )
 
+sealed interface YouTubeRequestError {
+    data class Http(
+        val status: Int,
+    ) : YouTubeRequestError
+
+    data object Network : YouTubeRequestError
+
+    data object Unknown : YouTubeRequestError
+}
+
 @Serializable
 data class SearchSummaryPage(
     val summaries: List<SearchSummary>,
     val onlineSearchFailed: Boolean = false,
+    @Transient val onlineSearchError: YouTubeRequestError? = null,
 )
 
 @Serializable
@@ -396,6 +419,7 @@ data class SearchResultPage(
     val items: List<YTItem>,
     val continuation: String? = null,
     val onlineSearchFailed: Boolean = false,
+    @Transient val onlineSearchError: YouTubeRequestError? = null,
 )
 
 @Serializable
@@ -516,6 +540,11 @@ enum class LyricsProvider {
 
         val afterUserLyricsFallbacks: List<LyricsProvider> = listOf(YOUTUBESUBTITLE, YOUTUBE)
 
+        val lyprioFallbacks: List<LyricsProvider> = listOf(LRCRED, LRCLIB)
+
+        fun automaticFetchOrder(providers: List<LyricsProvider>): List<LyricsProvider> =
+            ((listOf(LYPRIO) + lyprioFallbacks).filter { it in providers } + providers).distinct()
+
         fun parseTokenFromSettings(token: String): LyricsProvider? {
             val t = token.trim()
             if (t.isEmpty()) return null
@@ -530,7 +559,7 @@ enum class LyricsProvider {
                 "KuGou" -> KUGOU
                 "Paxsenix" -> PAXSENIX
                 "SimpMusic" -> SIMPMUSIC
-                "YouTubeSubtitle" -> YOUTUBESUBTITLE
+                "YouTubeSubtitle", "YouTube Subtitle" -> YOUTUBESUBTITLE
                 "YouTube Music", "YouTube" -> YOUTUBE
                 else -> null
             }
@@ -581,16 +610,18 @@ enum class LyricsProvider {
         fun preferredProvidersForFetch(
             userOrder: List<LyricsProvider>,
             enabled: Set<LyricsProvider>,
+            youtubeCaptionsEnabled: Boolean,
             preferVideoProviders: Boolean = false,
         ): List<LyricsProvider> {
             val userEnabled = userOrder.filter { it in enabled }
+            val fallbacks = afterUserLyricsFallbacks.filter { it != YOUTUBESUBTITLE || youtubeCaptionsEnabled }
             if (userEnabled.isEmpty()) {
-                return afterUserLyricsFallbacks
+                return fallbacks
             }
             if (!preferVideoProviders) {
-                return userEnabled + afterUserLyricsFallbacks
+                return userEnabled + fallbacks
             }
-            return (afterUserLyricsFallbacks + userEnabled).distinct()
+            return (fallbacks + userEnabled).distinct()
         }
     }
 }

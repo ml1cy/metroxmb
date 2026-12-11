@@ -4,9 +4,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.remember
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.scene.ComposeScene
+import androidx.compose.ui.scene.ComposeSceneLayer
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.util.packFloats
 import com.metrolist.desktop.utils.AppLogger
 import com.metrolist.shared.ui.navigation.PopupSourceResetHandler
@@ -46,6 +49,11 @@ interface LayoutHitTestOwner {
         x: Float,
         y: Float,
     ): Boolean = false
+
+    fun overlayHitTest(
+        x: Float,
+        y: Float,
+    ): Boolean? = null
 }
 
 private val Any?.isPopupSourceResetObserver: Boolean
@@ -139,14 +147,9 @@ internal class CanvasLayersLayoutHitTestOwner(
         }
 
     private val layers =
-        sceneClass.getDeclaredField("_layersCopyCache").let {
+        sceneClass.getDeclaredField("layers").let {
             it.trySetAccessible()
-            it.get(scene)
-        }
-
-    private val layersWithCopyMethod =
-        layers.javaClass.getMethod("withCopy", Function1::class.java).apply {
-            trySetAccessible()
+            it.get(scene) as List<*>
         }
 
     private val focusedLayerField =
@@ -161,33 +164,34 @@ internal class CanvasLayersLayoutHitTestOwner(
                 trySetAccessible()
             }
 
-    private val layerIsInBoundMethod =
-        layerClass
-            .declaredMethods
-            .firstOrNull { it.name.startsWith("isInBounds") }
-            ?.apply {
-                trySetAccessible()
-            }
-
     override fun hitTest(
         x: Float,
         y: Float,
-    ): Boolean {
-        var layerHitResult: Boolean? = null
-        layersWithCopyMethod.invoke(
-            layers,
-            { copy: List<*> ->
-                for (layer in copy.asReversed()) {
-                    if (layerIsInBoundMethod?.invoke(layer, packFloats(x, y)) == true) {
-                        layerHitResult = getLayoutNode(layerOwnerField.get(layer)).layoutNodeHitTest(x, y)
-                        break
-                    } else if (layer == focusedLayerField.get(scene)) {
-                        layerHitResult = false
-                        break
-                    }
-                }
-            },
+    ): Boolean = overlayHitTest(x, y) ?: getLayoutNode(mainOwnerRef).layoutNodeHitTest(x, y)
+
+    override fun overlayHitTest(
+        x: Float,
+        y: Float,
+    ): Boolean? =
+        hitTestSceneLayers(
+            layers = layers,
+            focusedLayer = focusedLayerField.get(scene),
+            isInBounds = { layer -> (layer as ComposeSceneLayer).boundsInWindow.contains(Offset(x, y).round()) },
+            hitTest = { layer -> getLayoutNode(layerOwnerField.get(layer)).layoutNodeHitTest(x, y) },
         )
-        return layerHitResult ?: getLayoutNode(mainOwnerRef).layoutNodeHitTest(x, y)
+}
+
+internal fun hitTestSceneLayers(
+    layers: List<*>,
+    focusedLayer: Any?,
+    isInBounds: (Any) -> Boolean,
+    hitTest: (Any) -> Boolean,
+): Boolean? {
+    // Native Windows hit tests must not borrow Compose's render-thread copy cache.
+    for (layer in ArrayList(layers).asReversed()) {
+        if (layer == null) continue
+        if (isInBounds(layer)) return hitTest(layer)
+        if (layer == focusedLayer) return false
     }
+    return null
 }

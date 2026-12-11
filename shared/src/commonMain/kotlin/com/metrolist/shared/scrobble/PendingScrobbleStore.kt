@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonArray
 import org.koin.mp.KoinPlatform
 
 @Serializable
-enum class ScrobbleProvider { LAST_FM, LISTEN_BRAINZ }
+enum class ScrobbleProvider { LAST_FM, LISTEN_BRAINZ, SONOSPHERE, TEAL }
 
 @Serializable
 @Entity(tableName = "pending_scrobble")
@@ -68,6 +68,16 @@ object PendingScrobbleStore {
             dao().upsert(scrobbles)
             revision.update { it + 1L }
         }
+
+    internal suspend fun replaceIfUnchanged(
+        previous: PendingScrobble,
+        updated: PendingScrobble,
+    ) = mutex.withLock {
+        val dao = dao()
+        if (dao.get(previous.id) != previous) return@withLock
+        dao.upsert(listOf(updated))
+        revision.update { it + 1L }
+    }
 
     suspend fun remove(id: String) =
         mutex.withLock {

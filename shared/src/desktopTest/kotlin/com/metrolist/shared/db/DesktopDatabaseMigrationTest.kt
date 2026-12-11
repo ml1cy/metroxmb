@@ -2,6 +2,14 @@ package com.metrolist.shared.db
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.shared.api.ContinuationBranch
+import com.metrolist.shared.api.PlaylistPage
+import com.metrolist.shared.model.AlbumItem
+import com.metrolist.shared.model.AlbumPage
+import com.metrolist.shared.model.AlbumTiny
+import com.metrolist.shared.model.ArtistTiny
+import com.metrolist.shared.model.SongItem
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -115,6 +123,33 @@ class DesktopDatabaseMigrationTest {
         }
 
     @Test
+    fun version38MergesLegacySpeedDialTableIntoExistingOne() =
+        runBlocking<Unit> {
+            val directory = createTempDirectory("speed-dial-merge").toFile()
+            try {
+                val file = File(directory, "library.db")
+                createHistoricalLibrary(file.absolutePath, 38, JdbcSQLiteDriver())
+                JdbcSQLiteDriver().open(file.path).use { connection ->
+                    connection.execSQL("CREATE TABLE speed_dial_item AS SELECT * FROM speed_dial")
+                    connection.execSQL("UPDATE speed_dial_item SET title = 'Stale copy'")
+                    connection.execSQL(
+                        "INSERT INTO speed_dial_item SELECT 'legacy', secondaryId, title, subtitle, thumbnailUrl, type, " +
+                            "explicit, 5, createDate FROM speed_dial",
+                    )
+                }
+                val database = getDesktopDatabaseBuilder(file).build()
+                try {
+                    val current = historicalSpeedDialItem(38)
+                    assertEquals(listOf(current, current.copy(id = "legacy", index = 5)), database.speedDialDao().getAllOnce())
+                } finally {
+                    database.close()
+                }
+            } finally {
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test
     fun booleanDefaultsMigrationPreservesRelationsAndNormalizesLegacyTextDefaults() =
         runBlocking<Unit> {
             val directory = createTempDirectory("database-boolean-defaults").toFile()
@@ -203,12 +238,87 @@ class DesktopDatabaseMigrationTest {
     private fun rows(
         connection: SQLiteConnection,
         table: String,
-    ): List<List<String?>> =
-        connection.prepare("SELECT * FROM `$table` ORDER BY rowid").use { statement ->
+    ): List<List<String?>> {
+        val columns = if (table == "playlist_song_map") "id, playlistId, songId, position, setVideoId" else "*"
+        return connection.prepare("SELECT $columns FROM `$table` ORDER BY rowid").use { statement ->
             buildList {
                 while (statement.step()) {
                     add(List(statement.getColumnCount()) { if (statement.isNull(it)) null else statement.getText(it) })
                 }
+            }
+        }
+    }
+
+    @Test
+    fun downloadedAlbumOpensLocallyOnceHeaderMetadataIsCached() =
+        runBlocking<Unit> {
+            val directory = createTempDirectory("album-header-migration").toFile()
+            val file = File(directory, "library.db")
+            try {
+                createHistoricalLibrary(file.absolutePath, 67, JdbcSQLiteDriver())
+                JdbcSQLiteDriver().open(file.absolutePath).use { connection ->
+                    connection.execSQL(
+                        "INSERT INTO album (id, playlistId, title, songCount, duration, lastUpdateTime) " +
+                            "VALUES ('MPREb_test', 'OLAK5uy_test', 'Saved Album', 1, 240, 1000)",
+                    )
+                    connection.execSQL(
+                        "UPDATE song SET albumId = 'MPREb_test', albumName = 'Saved Album', isDownloaded = 1 WHERE id = 'song'",
+                    )
+                    connection.execSQL("INSERT INTO song_album_map (songId, albumId, `index`) VALUES ('song', 'MPREb_test', 0)")
+                }
+                val database = getDesktopDatabaseBuilder(file).build()
+                try {
+                    assertNull(database.loadOfflineAlbum("MPREb_test", requireComplete = true))
+                    assertNull(database.loadCachedAlbum("MPREb_test"))
+                    assertEquals(listOf("song"), database.loadOfflineAlbum("MPREb_test")?.songs?.map(SongItem::id))
+
+                    val artists = listOf(ArtistTiny("artist", "Artist"))
+                    val album = AlbumItem("MPREb_test", "Saved Album", null, artists, playlistId = "OLAK5uy_test", songCount = 1)
+                    val song = SongItem("song", "Keep my music", null, artists, AlbumTiny(album.id, album.title), 240L)
+                    val deluxe = AlbumItem("MPREb_deluxe", "Saved Album (Deluxe)", null, artists)
+                    database.storeAlbumPage(
+                        AlbumPage(album, listOf(song), otherVersions = listOf(deluxe), description = "Liner notes"),
+                        hasHeaderMetadata = true,
+                    )
+                    // Continuation saves have no header and must keep the stored one.
+                    database.storeAlbumPage(AlbumPage(album, listOf(song)))
+
+                    val local = requireNotNull(database.loadOfflineAlbum("MPREb_test", requireComplete = true))
+                    assertEquals("Liner notes", local.description)
+                    assertEquals(listOf(deluxe), local.otherVersions)
+                    assertNull(database.loadOfflineAlbum("MPREb_test", availableSongIds = emptySet(), requireComplete = true))
+                    database.dao().update(
+                        database
+                            .dao()
+                            .getSongById("song")!!
+                            .song
+                            .copy(isDownloaded = false, isCached = false),
+                    )
+                    assertEquals(emptyList(), database.loadOfflineAlbum("MPREb_test")?.songs.orEmpty())
+                    val cached = requireNotNull(database.loadCachedAlbum("MPREb_test"))
+                    assertEquals(listOf("song"), cached.songs.map(SongItem::id))
+                    assertEquals("Liner notes", cached.description)
+                    assertEquals(listOf(deluxe), cached.otherVersions)
+
+                    // A first page whose merged rows match the new total is still unfinished.
+                    val grown = album.copy(songCount = 2)
+                    val next = song.copy(id = "next")
+                    val partial =
+                        PlaylistPage(
+                            sections = mapOf("songs" to listOf(next)),
+                            pending = listOf(ContinuationBranch("more", "songs")),
+                            seen = emptySet(),
+                            session = InnerTube.SessionSnapshot(),
+                            album = grown,
+                        )
+                    database.storeAlbumPage(AlbumPage(grown, partial.songs, playlistPage = partial), hasHeaderMetadata = true)
+                    assertNull(database.loadOfflineAlbum("MPREb_test", setOf(song.id, next.id), requireComplete = true))
+                    assertNull(database.loadCachedAlbum("MPREb_test"))
+                } finally {
+                    database.close()
+                }
+            } finally {
+                directory.deleteRecursively()
             }
         }
 

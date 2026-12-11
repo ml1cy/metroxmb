@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.desktop.update.GitHubDesktopRelease
+import com.metrolist.desktop.utils.MatugenColors
 import com.metrolist.desktop.utils.resolveDesktopSeedColor
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.settings.SettingsPageId
@@ -20,7 +21,7 @@ object UiState {
     internal var artworkSeedColor by mutableStateOf<Color?>(null)
     val seedColor: Color
         get() =
-            resolveDesktopSeedColor(
+            MatugenColors.palette?.sourceColor ?: resolveDesktopSeedColor(
                 configured =
                     resolveThemeSeedColor(
                         materialYouEnabled = Settings.shared.materialYouEnabled,
@@ -30,12 +31,17 @@ object UiState {
                     ),
                 useSystemAccent = Settings.shared.materialYouEnabled && (!Settings.shared.dynamicTheme || artworkSeedColor == null),
             )
+
+    val seedFromArtwork: Boolean
+        get() =
+            MatugenColors.palette == null &&
+                Settings.shared.materialYouEnabled &&
+                Settings.shared.dynamicTheme &&
+                artworkSeedColor != null
     var isWindowFocused by mutableStateOf(false)
     var isMaximized by mutableStateOf(false)
     var isNativeFullscreen by mutableStateOf(false)
     var isPlayerExpanded by mutableStateOf(false)
-
-    var wasMaximizedBeforeFullscreen by mutableStateOf(false)
 
     var showSettings by mutableStateOf(false)
     var selectedSettingsPage by mutableStateOf<SettingsPageId?>(null)
@@ -98,12 +104,13 @@ object UiState {
     var showContentSettings by mutableStateOf(false)
     var showLyricsSettings by mutableStateOf(false)
     var showPrivacySettings by mutableStateOf(false)
-    var showStorageSettings by mutableStateOf(false)
     var showAboutSettings by mutableStateOf(false)
     var showLogViewer by mutableStateOf(false)
+    var showCrashLogs by mutableStateOf(false)
     var showShortcutsDialog by mutableStateOf(false)
 
     var showIntegrationsSettings by mutableStateOf(false)
+    var integrationsInitialPage by mutableStateOf<SettingsPageId?>(null)
 
     var showTokenLogin by mutableStateOf(false)
     var showFloatingSearch by mutableStateOf(false)

@@ -10,6 +10,7 @@ import com.metrolist.shared.api.ScrobbleApiException
 import com.metrolist.shared.api.ScrobbleFailureDisposition
 import com.metrolist.shared.api.lastfm.LastFM
 import com.metrolist.shared.api.listenbrainz.ListenBrainz
+import com.metrolist.shared.api.teal.TealFm
 import com.metrolist.shared.deviceconnect.DcScrobbleSession
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
@@ -28,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -82,7 +84,13 @@ class ScrobbleManager internal constructor(
         if (startRetryLoop) {
             var previousAccounts = currentAccounts() to currentAccounts(nowPlaying = true)
             scope.launch {
-                snapshotFlow { currentAccounts() to currentAccounts(nowPlaying = true) }.collect { accounts ->
+                combine(
+                    snapshotFlow { currentAccounts() to currentAccounts(nowPlaying = true) },
+                    ScrobbleSessions.lastFmAccount,
+                    ScrobbleSessions.listenBrainzAccount,
+                    ScrobbleSessions.sonosphereAccount,
+                    ScrobbleSessions.tealAccount,
+                ) { _, _, _, _, _ -> currentAccounts() to currentAccounts(nowPlaying = true) }.collect { accounts ->
                     if (accounts != previousAccounts) {
                         previousAccounts = accounts
                         retryChanges.trySend(Unit)
@@ -110,6 +118,12 @@ class ScrobbleManager internal constructor(
                             lastFmEnabled,
                             lastFmActivityEnabled,
                             listenBrainzEnabled,
+                            sonosphereUsername,
+                            sonosphereToken,
+                            sonosphereEnabled,
+                            tealHandle,
+                            tealAppPassword,
+                            tealEnabled,
                         )
                     }
                 }.collect { retryChanges.trySend(Unit) }
@@ -267,7 +281,11 @@ class ScrobbleManager internal constructor(
         updatePlayedTime()
         currentSong = if (song.isLive) song else song.copy(duration = song.duration?.takeIf { it > 0L } ?: currentSong?.duration)
         lastUpdateMs = monotonicClock()
-        if (reportingEnabled) startTicker()
+        if (reportingEnabled) {
+            // teal.fm statuses carry an absolute expiry, so a pause can outlast the one sent at the start.
+            updateNowPlaying(currentSong ?: song, ScrobbleProvider.TEAL)
+            startTicker()
+        }
     }
 
     fun onSongPause() {
@@ -396,7 +414,7 @@ class ScrobbleManager internal constructor(
                     pending.forEach { (account, entry) ->
                         if (!canReport(reportingGeneration)) return@withLock
                         val queued = withContext(persistenceDispatcher) { PendingScrobbleStore.get(entry.id) }
-                        if (queued != entry) return@forEach
+                        if (queued != entry || isHeldForExpiredSession(account)) return@forEach
                         Logger.i(REPORTING_TAG, "scrobble attempt provider=${account.provider} generation=$reportingGeneration")
                         val result = submit(account, artist, track, timestamp, album, albumArtist, duration)
                         Logger.i(
@@ -421,14 +439,19 @@ class ScrobbleManager internal constructor(
 
     private fun canReport(generation: Long): Boolean = reportingEnabled && generation == reportingGeneration
 
-    private fun updateNowPlaying(song: SongItem) {
+    private fun updateNowPlaying(
+        song: SongItem,
+        onlyProvider: ScrobbleProvider? = null,
+    ) {
         val artist =
             song.artists
                 .firstOrNull()
                 ?.name
                 .orEmpty()
         val reportingGeneration = reportingGeneration
-        currentAccounts(nowPlaying = true).forEach { account ->
+        val generation = songGeneration
+        val playedSeconds = totalPlayedMs / 1000
+        currentAccounts(nowPlaying = true).filter { onlyProvider == null || it.provider == onlyProvider }.forEach { account ->
             scope.launch {
                 if (!canReport(reportingGeneration)) return@launch
                 Logger.i(REPORTING_TAG, "now-playing attempt provider=${account.provider} generation=$reportingGeneration")
@@ -456,11 +479,43 @@ class ScrobbleManager internal constructor(
                                 song.duration,
                             )
                         }
+
+                        ScrobbleProvider.SONOSPHERE -> {
+                            ListenBrainz.updateNowPlaying(
+                                GlobalInnerTube.client,
+                                account.credential,
+                                artist,
+                                song.title,
+                                song.album?.name,
+                                song.duration,
+                                ListenBrainz.SONOSPHERE_API_ROOT,
+                            )
+                        }
+
+                        ScrobbleProvider.TEAL -> {
+                            val session = account.tealSession ?: return@launch
+                            TealFm.updateNowPlaying(
+                                GlobalInnerTube.client,
+                                session,
+                                account.credential,
+                                artist,
+                                song.title,
+                                song.album?.name,
+                                song.duration,
+                                song.duration?.minus(playedSeconds),
+                                isCurrent = {
+                                    canReport(reportingGeneration) &&
+                                        generation == songGeneration &&
+                                        account in currentAccounts(nowPlaying = true)
+                                },
+                            )
+                        }
                     }
                 Logger.i(
                     REPORTING_TAG,
                     "now-playing outcome=${if (result.isSuccess) "success" else "failure"} provider=${account.provider} generation=$reportingGeneration",
                 )
+                if (isExpiredLastFmSession(account, result.exceptionOrNull())) markLastFmSessionExpired(account)
             }
         }
     }
@@ -499,6 +554,25 @@ class ScrobbleManager internal constructor(
                     duration,
                 )
             }
+
+            ScrobbleProvider.SONOSPHERE -> {
+                ListenBrainz.scrobble(
+                    GlobalInnerTube.client,
+                    account.credential,
+                    artist,
+                    track,
+                    timestamp,
+                    album,
+                    duration,
+                    ListenBrainz.SONOSPHERE_API_ROOT,
+                )
+            }
+
+            ScrobbleProvider.TEAL -> {
+                account.tealSession?.let { session ->
+                    TealFm.scrobble(GlobalInnerTube.client, session, account.credential, artist, track, timestamp, album, duration)
+                } ?: Result.failure<Unit>(ScrobbleApiException("teal.fm account is incomplete", ScrobbleFailureDisposition.AUTHENTICATION))
+            }
         }
 
     private suspend fun handleSubmissionResult(
@@ -506,6 +580,10 @@ class ScrobbleManager internal constructor(
         pending: PendingScrobble,
         failure: Throwable?,
     ) {
+        if (isExpiredLastFmSession(account, failure)) {
+            markLastFmSessionExpired(account)
+            return
+        }
         val apiFailure = failure as? ScrobbleApiException
         if (failure == null || apiFailure?.disposition == ScrobbleFailureDisposition.AUTHENTICATION ||
             apiFailure?.disposition == ScrobbleFailureDisposition.PERMANENT
@@ -529,7 +607,7 @@ class ScrobbleManager internal constructor(
                 for (pending in PendingScrobbleStore.all()) {
                     if (pending.provider in blockedProviders || pending.nextAttemptAtMs > now) continue
                     val account = currentAccounts().firstOrNull { it.provider == pending.provider } ?: continue
-                    if (account.account != pending.account) continue
+                    if (account.account != pending.account || isHeldForExpiredSession(account)) continue
                     if (!canReport(reportingGeneration)) return@withLock
                     Logger.i(
                         REPORTING_TAG,
@@ -559,6 +637,11 @@ class ScrobbleManager internal constructor(
                             delay(1_000.milliseconds)
                         }
 
+                        isExpiredLastFmSession(account, failure) -> {
+                            markLastFmSessionExpired(account)
+                            blockedProviders += pending.provider
+                        }
+
                         apiFailure?.disposition == ScrobbleFailureDisposition.AUTHENTICATION -> {
                             PendingScrobbleStore.remove(pending.id)
                         }
@@ -569,7 +652,8 @@ class ScrobbleManager internal constructor(
 
                         else -> {
                             val attempts = pending.attemptCount + 1
-                            PendingScrobbleStore.upsert(
+                            PendingScrobbleStore.replaceIfUnchanged(
+                                pending,
                                 pending.copy(
                                     attemptCount = attempts,
                                     nextAttemptAtMs = nextAttemptAt(attempts, apiFailure?.retryAfterMs, pending.id.hashCode()),
@@ -586,14 +670,31 @@ class ScrobbleManager internal constructor(
         accountsOverride?.invoke(nowPlaying) ?: buildList {
             if (Settings.shared.lastFmEnabled &&
                 Settings.shared.lastFmActivityEnabled &&
-                (!nowPlaying || Settings.shared.lastFmUseNowPlaying)
+                (!nowPlaying || (Settings.shared.lastFmUseNowPlaying && !Settings.shared.lastFmSessionExpired))
             ) {
                 ScrobbleSessions.current(ScrobbleProvider.LAST_FM)?.let(::add)
             }
             if (Settings.shared.listenBrainzEnabled && (!nowPlaying || Settings.shared.listenBrainzUseNowPlaying)) {
                 ScrobbleSessions.current(ScrobbleProvider.LISTEN_BRAINZ)?.let(::add)
             }
+            if (Settings.shared.sonosphereEnabled && (!nowPlaying || Settings.shared.sonosphereUseNowPlaying)) {
+                ScrobbleSessions.current(ScrobbleProvider.SONOSPHERE)?.let(::add)
+            }
+            if (Settings.shared.tealEnabled && (!nowPlaying || Settings.shared.tealUseNowPlaying)) {
+                ScrobbleSessions.current(ScrobbleProvider.TEAL)?.let(::add)
+            }
         }
+
+    private fun isHeldForExpiredSession(account: ScrobbleAccount): Boolean =
+        account.provider == ScrobbleProvider.LAST_FM && Settings.shared.lastFmSessionExpired
+
+    // Error 9 means the stored session no longer matches the API key; only signing in again fixes it.
+    private fun isExpiredLastFmSession(
+        account: ScrobbleAccount,
+        failure: Throwable?,
+    ): Boolean = account.provider == ScrobbleProvider.LAST_FM && (failure as? ScrobbleApiException)?.apiErrorCode == 9
+
+    private fun markLastFmSessionExpired(account: ScrobbleAccount) = ScrobbleSessions.markLastFmSessionExpired(account)
 
     private fun nextAttemptAt(
         attempt: Int,
@@ -634,10 +735,4 @@ class ScrobbleManager internal constructor(
         const val BASE_RETRY_MS = 30_000L
         const val MAX_RETRY_MS = 6 * 60 * 60 * 1000L
     }
-
-    internal val playedMsForTest get() = totalPlayedMs
-    internal val startedAtForTest get() = songStartedAtTimestamp
-    internal val hasActiveTickerForTest get() = scrobbleJob?.isActive == true
-
-    internal suspend fun retryPendingScrobblesForTest() = retryPendingScrobbles()
 }

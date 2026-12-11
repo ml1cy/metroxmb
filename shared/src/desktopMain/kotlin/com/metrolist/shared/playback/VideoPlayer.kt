@@ -1,6 +1,5 @@
 package com.metrolist.shared.playback
 
-import androidx.compose.runtime.snapshots.Snapshot
 import com.metrolist.shared.playback.ffmpeg.FFmpegFrameGrabber
 import com.metrolist.shared.playback.ffmpeg.Frame
 import com.metrolist.shared.playback.ffmpeg.HttpRangeInputStream
@@ -35,10 +34,14 @@ import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorSpace
 import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+
+private val videoIdPattern = Regex("[?&]v=([a-zA-Z0-9_-]+)")
+private val mediaLengthPattern = Regex("[?&]clen=([0-9]+)")
 
 enum class VideoPixelFormat {
     NV12,
@@ -57,6 +60,23 @@ enum class VideoColorRange {
     FULL,
 }
 
+internal fun applyVideoDecoderConfiguration(
+    looping: Boolean,
+    optimalThreads: String,
+    options: MutableMap<String, String>,
+    videoOptions: MutableMap<String, String>,
+): Int {
+    if (looping) {
+        options.remove("hwaccel")
+        videoOptions["threads"] = "1"
+    } else {
+        options["hwaccel"] = "auto"
+        videoOptions["threads"] = optimalThreads
+    }
+    videoOptions["flags"] = "low_delay"
+    return 1
+}
+
 actual class VideoFrame(
     val width: Int,
     val height: Int,
@@ -72,6 +92,12 @@ actual class VideoFrame(
     private val imageLock: Any = Any(),
 ) {
     private var closed = false
+    private val planeImages = ArrayList<Pair<Bitmap, Image>>(3)
+
+    /** Call inside [drawSafely]. Window repaints between decoded frames reuse this copy instead of copying the planes again. */
+    fun planeImage(bitmap: Bitmap): Image =
+        planeImages.firstOrNull { it.first === bitmap }?.second
+            ?: Image.makeFromBitmap(bitmap).also { planeImages += bitmap to it }
 
     fun drawSafely(block: VideoFrame.() -> Unit): Boolean =
         synchronized(imageLock) {
@@ -87,6 +113,9 @@ actual class VideoFrame(
         synchronized(imageLock) {
             if (closed) return
             closed = true
+            // Recorded pictures hold their own references to these images.
+            planeImages.forEach { it.second.close() }
+            planeImages.clear()
         }
     }
 }
@@ -99,6 +128,16 @@ actual class VideoPlayer actual constructor(
     private val onRenderedFirstFrame: () -> Unit,
     private val looping: Boolean,
 ) {
+    private fun FFmpegFrameGrabber.configureVideoDecoder() {
+        imageScalingFlags =
+            applyVideoDecoderConfiguration(
+                looping,
+                OPTIMAL_VIDEO_THREADS,
+                options,
+                videoOptions,
+            )
+    }
+
     private var grabber: FFmpegFrameGrabber? = null
     private var seekableSource: SeekableMediaSource? = null
 
@@ -353,7 +392,7 @@ actual class VideoPlayer actual constructor(
         if (url.startsWith("sabr-video://", ignoreCase = true)) {
             return false
         }
-        currentVideoId = Regex("[?&]v=([a-zA-Z0-9_-]+)").find(url)?.groupValues?.get(1) ?: ""
+        currentVideoId = videoIdPattern.find(url)?.groupValues?.get(1) ?: ""
         val useRangeStream = shouldUseRangeStreamForVideoUrl(url)
         streamSourceDescription =
             when {
@@ -365,7 +404,7 @@ actual class VideoPlayer actual constructor(
         val grabberInput: SeekableMediaSource? =
             if (useRangeStream) {
                 val clen =
-                    Regex("[?&]clen=([0-9]+)")
+                    mediaLengthPattern
                         .find(url)
                         ?.groupValues
                         ?.get(1)
@@ -395,19 +434,13 @@ actual class VideoPlayer actual constructor(
             val useInput = grabberInput != null && (grabberInput !is LoopingVideoInput || grabberInput.prepare())
             if (useInput) {
                 FFmpegFrameGrabber(grabberInput as InputStream).apply {
-                    options["hwaccel"] = "auto"
                     options["probesize"] = "500000"
                     options["analyzeduration"] = "500000"
-                    videoOptions["threads"] = OPTIMAL_VIDEO_THREADS
-                    videoOptions["flags"] = "low_delay"
-                    imageScalingFlags = 1
+                    configureVideoDecoder()
                 }
             } else {
                 FFmpegFrameGrabber(url).apply {
-                    options["hwaccel"] = "auto"
-                    videoOptions["threads"] = OPTIMAL_VIDEO_THREADS
-                    videoOptions["flags"] = "low_delay"
-                    imageScalingFlags = 1
+                    configureVideoDecoder()
                     if (url.startsWith("http://") || url.startsWith("https://")) {
                         options["reconnect"] = "1"
                         options["reconnect_streamed"] = "1"
@@ -444,12 +477,9 @@ actual class VideoPlayer actual constructor(
         streamSourceDescription = if (source is HttpRangeInputStream) "HTTP Range (Direct Chunked)" else "SABR Video Stream"
         return prepare(positionProvider, source, null) {
             FFmpegFrameGrabber(input).apply {
-                options["hwaccel"] = "auto"
                 options["probesize"] = "500000"
                 options["analyzeduration"] = "500000"
-                videoOptions["threads"] = OPTIMAL_VIDEO_THREADS
-                videoOptions["flags"] = "low_delay"
-                imageScalingFlags = 1
+                configureVideoDecoder()
             }
         }
     }
@@ -465,7 +495,7 @@ actual class VideoPlayer actual constructor(
             val currentLoadJobId =
                 synchronized(lifecycleLock) {
                     if (disposed) {
-                        runCatching { source?.close() }
+                        val _ = runCatching { source?.close() }
                         return false
                     }
                     retirement = closeAsync()
@@ -563,14 +593,14 @@ actual class VideoPlayer actual constructor(
             } catch (e: Exception) {
                 if (loadJobId == currentLoadJobId) {
                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video preparation failed", e)
-                    Logger.w("VideoPlayer", "prepare failed type=${e::class.simpleName ?: "unknown"}")
+                    Logger.w("VideoPlayer", "prepare failed type=${e::class.simpleName ?: "unknown"}", e)
                 }
                 synchronized(lifecycleLock) {
                     if (loadJobId == currentLoadJobId) close()
                 }
                 false
             } finally {
-                runCatching { preparedGrabber?.release() }
+                val _ = runCatching { preparedGrabber?.release() }
             }
         }
 
@@ -610,7 +640,7 @@ actual class VideoPlayer actual constructor(
                                     }
                                 } catch (e: Exception) {
                                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Initial video seek failed", e)
-                                    Logger.w("VideoPlayer", "Initial seek failed type=${e::class.simpleName ?: "unknown"}")
+                                    Logger.w("VideoPlayer", "Initial seek failed type=${e::class.simpleName ?: "unknown"}", e)
                                 }
                             }
                             if (looping) resetLoopClock(startMs)
@@ -635,7 +665,7 @@ actual class VideoPlayer actual constructor(
                                     Logger.d("VideoPlayer", "User seek landed at ${landedMs}ms")
                                 } catch (e: Exception) {
                                     PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video seek failed", e)
-                                    Logger.w("VideoPlayer", "Seek failed type=${e::class.simpleName ?: "unknown"}")
+                                    Logger.w("VideoPlayer", "Seek failed type=${e::class.simpleName ?: "unknown"}", e)
                                 }
                                 synchronized(lifecycleLock) {
                                     if (loadJobId == playbackLoadJobId) onSeekLanded?.invoke(landedMs)
@@ -657,7 +687,7 @@ actual class VideoPlayer actual constructor(
                                         initialVideoFrameRendered = false
                                     } catch (e: Exception) {
                                         PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video loop restart failed", e)
-                                        Logger.w("VideoPlayer", "Loop restart failed type=${e::class.simpleName ?: "unknown"}")
+                                        Logger.w("VideoPlayer", "Loop restart failed type=${e::class.simpleName ?: "unknown"}", e)
                                     }
                                 }
                                 if (frame == null && isRunning && !isPaused) {
@@ -730,7 +760,7 @@ actual class VideoPlayer actual constructor(
                         Logger.d("VideoPlayer", "Decode loop interrupted")
                     } catch (e: Exception) {
                         PlaybackEventLog.error(PlaybackEventKind.PLAYER, "VideoPlayer", "Video decode loop failed", e)
-                        Logger.e("VideoPlayer", "Decode loop failed type=${e::class.simpleName ?: "unknown"}")
+                        Logger.e("VideoPlayer", "Decode loop failed type=${e::class.simpleName ?: "unknown"}", e)
                     } finally {
                         Logger.i("VideoPlayer", "decodeThread exiting (loadJobId matches=${loadJobId == playbackLoadJobId})")
                         synchronized(lifecycleLock) {
@@ -808,9 +838,6 @@ actual class VideoPlayer actual constructor(
         }
     }
 
-    actual fun setSurface(surface: Any?) {
-    }
-
     actual fun close() {
         closeAsync()
     }
@@ -853,7 +880,7 @@ actual class VideoPlayer actual constructor(
             cleanupScope
                 .launch {
                     previousTeardown?.join()
-                    runCatching { activeSource?.close() }
+                    val _ = runCatching { activeSource?.close() }
                     var interrupted = false
                     while (activeDecodeThread?.isAlive == true) {
                         try {
@@ -863,7 +890,7 @@ actual class VideoPlayer actual constructor(
                         }
                     }
                     // A decoder or an in-progress draw may still own these pixels until the join completes.
-                    runCatching { activeGrabber?.release() }
+                    val _ = runCatching { activeGrabber?.release() }
                     frameHolders.forEach { it.reset() }
                     nextFrameHolderIndex = 0
                     cachedW = 0
@@ -1016,9 +1043,9 @@ actual class VideoPlayer actual constructor(
                 videoFrame.close()
                 return false
             }
-            Snapshot.withMutableSnapshot {
-                onFrame(videoFrame)
-            }
+            // A global state write lets Compose send the change from the UI thread. Applying a snapshot here
+            // sent it from the decoder thread, and Compose then crashed on cross-thread layer observation.
+            onFrame(videoFrame)
         }
         val renderDuration = processDuration + (System.nanoTime() - emitStartNanos)
 
@@ -1161,7 +1188,8 @@ actual class VideoPlayer actual constructor(
         }
     }
 
-    private val frameHolders = Array(8) { FrameBitmapHolder() }
+    // Keep room for a draw, the published frame and the decoder's next write.
+    private val frameHolders = Array(3) { FrameBitmapHolder() }
     private var nextFrameHolderIndex = 0
     private var cachedW = 0
     private var cachedH = 0

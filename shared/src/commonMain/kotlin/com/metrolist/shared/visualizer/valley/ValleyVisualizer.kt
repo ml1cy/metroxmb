@@ -184,7 +184,7 @@ half4 main(float2 fragCoord) {
     float camZ = mod(iTime, 400.0);
 
     float above = clamp((sy - horizon) / (1.0 - horizon), 0.0, 1.0);
-    float3 sky = mix(haze * 0.6, haze * 0.03, pow(above, 0.5));
+    float3 sky = mix(haze * 0.6, haze * 0.03, sqrt(above));
     sky += haze * 0.35 * exp(-abs(sy - horizon) * 9.0);
 
     // Near to far, front to back: a pixel stops once the ground in front covers it, and a layer
@@ -204,7 +204,8 @@ half4 main(float2 fragCoord) {
         float wz = camZ + depth;
         float h = fbm(float2(wx * 0.45, wz * 0.45));
         h = pow(h, 1.3) * 1.35 * (0.85 + 0.6 * bass);
-        h += (1.0 - t) * 2.4 * pow(noise(float2(wx * 0.12, wz * 0.05)), 2.0);
+        float swell = noise(float2(wx * 0.12, wz * 0.05));
+        h += (1.0 - t) * 2.4 * swell * swell;
         float line = horizon + (h - camH) * 0.5 / depth;
         float cover = smoothstep(line + soft, line - soft, sy);
         if (cover <= 0.0) continue;
@@ -213,7 +214,10 @@ half4 main(float2 fragCoord) {
         // The slope below a ridge darkens away from its lit top; lit all the way down, the near
         // ridges showed as bright vertical curtains.
         float face = exp(-below * mix(18.0, 4.0, t));
-        float streak = pow(noise(float2(wx * 4.0, wz * 0.8)), 5.0) * t * exp(-below * mix(40.0, 9.0, t));
+        // Squares instead of pow(): exact, and pow costs an exp and a log on every pixel and layer.
+        float n = noise(float2(wx * 4.0, wz * 0.8));
+        float n2 = n * n;
+        float streak = n2 * n2 * n * t * exp(-below * mix(40.0, 9.0, t));
         float3 layerColor = ground * (0.035 + 0.5 * h * face);
         layerColor += glow * crest * (0.5 + 0.5 * energy + 0.8 * beat);
         layerColor += glow * streak * 1.2;

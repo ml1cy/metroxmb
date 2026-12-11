@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import coil3.PlatformContext
 import com.metrolist.desktop.auth.DesktopDiscordLogin
 import com.metrolist.desktop.auth.registerDesktopDiscordCallback
+import com.metrolist.desktop.backup.DesktopAutomaticBackupScheduler
 import com.metrolist.desktop.backup.DesktopBackupRestoreManager
 import com.metrolist.desktop.crash.DesktopCrashRecovery
 import com.metrolist.desktop.state.app.AppState
@@ -168,6 +169,8 @@ internal object DesktopXmbStorage : XmbStorage {
 internal class DesktopXmbBackup(
     private val scope: CoroutineScope,
 ) : XmbBackup {
+    override fun automaticBackupChanged() = DesktopAutomaticBackupScheduler.schedule()
+
     override fun create(done: (Boolean?) -> Unit) {
         scope.launch {
             val result =
@@ -252,10 +255,8 @@ internal fun rememberDesktopXmbIntegrationsHost(): SharedIntegrationsHost {
             }
         },
         discordLoginInProgress = discordLogin.session != null || discordLogin.exchanging,
-        onDiscordSettingsChanged = {
-            DiscordRpcState.discordRpcEnabled = Settings.shared.enableDiscordIntegration
-            DiscordRpcState.updateDiscordRpc()
-        },
+        // The presence reads the setting itself now (upstream dropped the cached flag).
+        onDiscordSettingsChanged = DiscordRpcState::updateDiscordRpc,
         deviceConnect = rememberDeviceConnectSettingsHost(),
         listenTogetherManager = ListenTogetherState.listenTogetherManager,
         onOpenUrl = { openDiscordUrl(it, null) },

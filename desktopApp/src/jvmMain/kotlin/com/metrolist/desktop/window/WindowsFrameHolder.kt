@@ -28,3 +28,23 @@ internal class WindowsFrameHolder(
 
 /** The window's shared Windows frame, where there is one. */
 internal val LocalWindowsFrame = staticCompositionLocalOf<WindowsFrameHolder?> { null }
+
+/**
+ * XMB Music: this Compose window as upstream's [DesktopFrameWindowScope], for the window utilities
+ * that take one ([DesktopDensityProvider], [WindowVisibility]); the XMB opens AWT windows only.
+ */
+@androidx.compose.runtime.Composable
+internal fun androidx.compose.ui.window.FrameWindowScope.rememberDesktopFrameScope(): DesktopFrameWindowScope {
+    val frame = window
+    return androidx.compose.runtime.remember(frame) {
+        object : DesktopFrameWindowScope {
+            override val awtWindow: java.awt.Window = frame
+            override val awtFrame: javax.swing.JFrame = frame
+            override val taoWindow: dev.nucleusframework.window.tao.TaoWindow? = null
+
+            override fun requestFocus() {
+                frame.requestFocus()
+            }
+        }
+    }
+}

@@ -1,3 +1,70 @@
+---v14.1.0
+# Metrolist Wrapped is here
+Share your Wrapped recaps on [Discord](https://dsc.gg/metrolist) or [r/metrolist](https://www.reddit.com/r/metrolist/).
+
+## Highlights
+- Metrolist Wrapped recaps your year with shareable cards (@nyxiereal @toohiggh @mostafaalagamy)
+- Desktop apps launch much faster, use less CPU and memory and gain portable mode (@nyxiereal)
+- Better layouts across screens, album-colored default themes and redesigned Android widgets (@nyxiereal @l6t9)
+- iOS gets music videos, animated covers, a widget, Siri recognition and backup import (@kairosci @nyxiereal)
+
+## New features
+- Scheduled backups and Last.fm plays in Statistics (@kairosci @nyxiereal)
+- Word-by-word lyrics, Kilo AI translation and desktop miniplayer lyrics (@nyxiereal @alfa-reza @hilmoo)
+- Auto-resume on launch, full-song caching and root or Shizuku updates (@ImMALWARE @M3RT1N99 @nyxiereal)
+- Playlist song suggestions, story share cards and updated app icons (@alfa-reza @kairosci @nyxiereal)
+
+## Fixes
+- Sped up Android startup and repaired YouTube sync (@nyxiereal @mostafaalagamy @Nerzouille @sahuadarsh0)
+- Fixed Android audio, equalizer, Bluetooth and watch controls (@nyxiereal @rylydou @adrielGGmotion)
+- Resolved Linux, macOS, download, casting, Listen Together and iOS bugs (@nyxiereal @mayuur-naik @hehbveh @kairosci @adrielGGmotion)
+
+New contributors: @rylydou (#5113), @Revilo0509 (#5050), @ibrahim-iqbal (#5043), @alfa-reza (#4869), @noelpatata (#4813), @isyanpcr (#4923), @sahuadarsh0 (#5297), @M3RT1N99 (#5179), @Maseeek (#5197), @Ziyadisalive (#5334), @BadCmdName (#5363), @NumanLUAU (#5417), @hehbveh (#5440), @MetaPixxl (#5435), @toohiggh (#5431), @hilmoo (#5386), @xonha (#5464), @rifatno1 (#5536), @ImMALWARE (#5519), @En-drip (#5532), @ItsDeadlyProgrammer (#5525), @SDRRAUT (#5493), @SledgeSune (#5512), @SachinD6 (#5554), @Nerzouille (#5413) and @Massi03dev (#5192)
+
+Full changelog: https://github.com/MetrolistGroup/Metrolist/compare/v14.0.1...v14.1.0
+
+---v14.0.1
+# Fixes after 14.0.0
+Metrolist 14.0.1 fixes upgrades from 13.x, playback and desktop stability, and brings back several 13.x features.
+
+## Highlights
+- Restored gapless playback on Android (@nyxiereal)
+- Recovered likes, saved albums, lyrics, downloads and cached audio lost when upgrading from 13.x (@nyxiereal)
+- Added iOS 15 support (@nyxiereal)
+- Added an IzzyOnDroid build without Sentry or the in-app updater (@nyxiereal)
+- Added opt-in nightly updates (@nyxiereal)
+
+## New features
+- Added 1440p music-video quality (@nyxiereal)
+- Added episode search on podcast pages (@nyxiereal)
+- Added 150%, 175% and 200% display density presets (@mayuur-naik)
+- Added system tray minimize settings on desktop (@l6t9)
+- Desktop shows the current song in the window title (@nyxiereal)
+- Improved lyrics romanization with on-device language detection (@nyxiereal)
+- Added an option to hide the original script when romanization is shown (@ibratabian17)
+- Restored adding songs to the library and sorting by listening time or download date (@nyxiereal)
+- Saving an album or playlist no longer downloads it unless you turn that on, as in 13.x (@nyxiereal)
+- Unavailable songs are greyed out (@nyxiereal)
+- Added a Homebrew tap for macOS and Linux, and macOS support in the Nix flake (@nyxiereal @BierDav)
+
+## Fixes
+- Fixed shuffle, Repeat All and radio from Speed Dial (@kairosci @nyxiereal)
+- Fixed Android playback stalling with audio offload or when audio focus is denied (@kairosci @nyxiereal)
+- Fixed playlist imports from Spotify, Apple Music, Deezer and Tidal (@adrielGGmotion @kairosci @nyxiereal)
+- Fixed macOS not reopening after being hidden and a macOS tray hang (@ibratabian17 @applxcake)
+- Fixed Linux window crashes and audio output (@kairosci @nyxiereal)
+- Reduced desktop CPU use (@nyxiereal)
+- Fixed downloads not resuming after a restart (@adrielGGmotion)
+- Fixed word-by-word lyrics while casting and Gemini translations (@ibratabian17)
+- Fixed desktop cast receivers disconnecting and DLNA on Android (@adrielGGmotion @nyxiereal)
+- Last.fm scrobbles are kept until you sign in again after a session expires (@nyxiereal)
+- Fixed iOS playback startup and seeking (@nyxiereal)
+- Fixed the AI-artist blocklist and desktop clipboard (@CrackedOnTiti @f6466553-lab)
+
+New contributors: @mayuur-naik (#4718), @f6466553-lab (#4731), @CrackedOnTiti (#4818) and @BierDav (#4953)
+
+Full changelog: https://github.com/MetrolistGroup/Metrolist/commits/v14.0.1
+
 ---v14.0.0
 # First public multiplatform release
 Metrolist 14.0.0 replaces the standalone Android app with Metrolist-KMP.

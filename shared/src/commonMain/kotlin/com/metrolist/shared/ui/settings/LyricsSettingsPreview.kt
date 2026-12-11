@@ -57,6 +57,7 @@ import com.metrolist.shared.ui.components.lyrics.LyricsView
 import com.metrolist.shared.ui.components.withPlaybackAnimationFrame
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
 import org.koin.mp.KoinPlatform
@@ -74,6 +75,7 @@ fun PlayerLyricsSettingsPreview(
     viewModel: PlayerViewModel,
     modifier: Modifier = Modifier,
     isCasting: Boolean = false,
+    isBuffering: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(
@@ -81,6 +83,7 @@ fun PlayerLyricsSettingsPreview(
         state.isPlaying,
         Settings.shared.lyricsProviderOrder,
         Settings.shared.lyricsEnabledProviders,
+        Settings.shared.lyricsYoutubeCaptionsEnabled,
         Settings.shared.preferWordSyncedLyrics,
     ) {
         if (state.isPlaying) state.currentSong?.let { viewModel.loadLyrics(it) }
@@ -99,6 +102,7 @@ fun PlayerLyricsSettingsPreview(
         lyricsRetimed = state.mvLyricsRetimed,
         isPlaying = state.isPlaying,
         isCasting = isCasting,
+        isBuffering = isBuffering,
         onSeek = viewModel::seekToPosition,
     )
 }
@@ -118,6 +122,7 @@ fun LyricsSettingsPreview(
     lyricsRetimed: Boolean = false,
     isPlaying: Boolean = false,
     isCasting: Boolean = false,
+    isBuffering: Boolean = false,
     onSeek: (Long, PlaybackSeekSource) -> Unit = { _, _ -> },
 ) {
     val useCurrentLyrics = useCurrentLyricsForPreview(songId, isPlaying, currentLyrics)
@@ -125,11 +130,13 @@ fun LyricsSettingsPreview(
     var result by remember { mutableStateOf<LyricsProviderResult?>(null) }
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(repository, attempt, useCurrentLyrics) {
+    LaunchedEffect(repository, attempt, useCurrentLyrics, Settings.shared.lyricsYoutubeCaptionsEnabled) {
         if (useCurrentLyrics) return@LaunchedEffect
         loading = true
         try {
-            result = repository.getPreviewLyrics()
+            val preview = repository.getPreviewLyrics()
+            ensureActive()
+            result = preview
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -220,6 +227,7 @@ fun LyricsSettingsPreview(
                             timingOffsetMs = if (useCurrentLyrics) timingOffsetMs else 0,
                             isPlaying = if (useCurrentLyrics) isPlaying else previewPlaying,
                             isCasting = useCurrentLyrics && isCasting,
+                            isBuffering = useCurrentLyrics && isBuffering,
                             isVisible = lifecycleState == Lifecycle.State.RESUMED,
                             lyricsRetimed = useCurrentLyrics && lyricsRetimed,
                             onSeek = { positionMs, source ->

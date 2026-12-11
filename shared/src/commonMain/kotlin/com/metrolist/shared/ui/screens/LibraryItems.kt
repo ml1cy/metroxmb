@@ -12,6 +12,8 @@ import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.filterForLibrarySearch
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isSystemPlaylist
+import com.metrolist.shared.model.parseDisplayCount
+import com.metrolist.shared.settings.ArtistNameAliases
 import com.metrolist.shared.settings.HiddenLibraryItem
 import com.metrolist.shared.settings.HiddenLibraryItemKey
 import com.metrolist.shared.settings.orderLibraryItems
@@ -24,9 +26,16 @@ enum class LibraryFilter {
     ARTISTS,
     ALBUMS,
     PODCASTS,
+    DOWNLOADED,
+    LIKED,
+    ;
+
+    val isSongFilter: Boolean
+        get() = this == TRACKS || this == DOWNLOADED || this == LIKED
 }
 
 enum class LibrarySortType {
+    DOWNLOADED,
     RECENTLY_ADDED,
     NAME,
     LAST_UPDATED,
@@ -45,7 +54,11 @@ internal fun List<YTItem>.filterForLibrary(
     filter { item -> (item !is PlaylistItem || !item.isSystemPlaylist()) && HiddenLibraryItem.from(item).key !in hiddenItemKeys }
         .let { visible ->
             when (filter) {
-                LibraryFilter.TRACKS -> {
+                LibraryFilter.DOWNLOADED -> {
+                    visible.filter { it is AlbumItem || it is PlaylistItem || (it is SongItem && !it.isPodcast) }
+                }
+
+                LibraryFilter.TRACKS, LibraryFilter.LIKED -> {
                     visible.filterIsInstance<SongItem>().filterNot { it.isPodcast }
                 }
 
@@ -76,14 +89,22 @@ internal fun sortLibraryItems(
     sort: LibrarySortType,
     manualOrder: String,
     direction: SortDirection = sort.defaultDirection,
+    artistAliases: Map<String, String> = emptyMap(),
 ): List<YTItem> =
     when (sort) {
+        LibrarySortType.DOWNLOADED -> {
+            items.sortedByLibraryMetadata(direction) { (it as? SongItem)?.downloadedAt }
+        }
+
         LibrarySortType.RECENTLY_ADDED -> {
             items.sortedByLibraryMetadata(direction, YTItem::libraryAddedAt)
         }
 
         LibrarySortType.NAME -> {
-            items.sortedByLibraryMetadata(direction) { it.title.lowercase() }
+            items.sortedByLibraryMetadata(direction) { item ->
+                val title = if (item is ArtistItem) ArtistNameAliases.resolve(artistAliases, item.id, item.title) else item.title
+                title.lowercase()
+            }
         }
 
         LibrarySortType.LAST_UPDATED -> {
@@ -152,7 +173,7 @@ private fun librarySongCount(item: YTItem): Int? =
     when (item) {
         is ArtistItem -> item.songCount
         is AlbumItem -> item.songCount
-        is PlaylistItem -> item.songCount?.toIntOrNull()
+        is PlaylistItem -> parseDisplayCount(item.songCount)
         else -> null
     }
 
@@ -173,10 +194,11 @@ internal fun prepareLibraryItems(
     direction: SortDirection,
     query: String,
     contentMatchedSongs: List<SongItem>,
+    artistAliases: Map<String, String> = emptyMap(),
 ): List<YTItem> {
     val visibleItems =
         items
-            .filterNot { it is EpisodeItem || (it is SongItem && filter != LibraryFilter.TRACKS) }
+            .filterNot { it is EpisodeItem || (it is SongItem && filter?.isSongFilter != true) }
             .filterForLibrary(filter, hiddenItemKeys)
     val matches =
         if (query.isBlank()) {
@@ -184,7 +206,7 @@ internal fun prepareLibraryItems(
         } else {
             visibleItems.filterForLibrarySearch(query) + contentMatchedSongs.filterForLibrary(filter, hiddenItemKeys)
         }
-    return sortLibraryItems(matches.distinctBy { it::class to it.id }, sort, manualOrder, direction)
+    return sortLibraryItems(matches.distinctBy { it::class to it.id }, sort, manualOrder, direction, artistAliases)
 }
 
 internal fun dispatchLibraryItemClick(

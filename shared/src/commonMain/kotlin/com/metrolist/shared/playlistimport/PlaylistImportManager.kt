@@ -14,6 +14,7 @@ import com.metrolist.shared.db.entities.SongEntity
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.favorites
+import com.metrolist.shared.generated.resources.import_source_youtube_music
 import com.metrolist.shared.generated.resources.imported_playlist
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.PlaylistItem
@@ -145,22 +146,57 @@ class PlaylistImportManager(
         return result
     }
 
-    private fun CsvTrack.matchKey(): String =
-        listOf(title.trim().lowercase(), artist.trim().lowercase(), directReference.orEmpty()).joinToString("\u0000")
+    private fun CsvTrack.matchKey(): String {
+        val identity = listOfNotNull(title.trim().lowercase(), artist.trim().lowercase(), directReference.orEmpty(), videoId)
+        val albumIdentity = album.trim().lowercase().takeIf(String::isNotEmpty)
+        return (identity + if (albumIdentity == null) emptyList() else listOf("album", albumIdentity)).joinToString("\u0000")
+    }
+
+    suspend fun prepareFromInput(
+        input: String,
+        fallbackTitles: PlaylistImportFallbackTitles? = null,
+        onProgress: (loaded: Int, total: Int?) -> Unit = { _, _ -> },
+    ): Result<ImportedPlaylistData> =
+        try {
+            val trimmed = input.trim()
+            val data =
+                if (UnifiedPlaylistImporter.isYouTubePlaylistInput(trimmed)) {
+                    val (title, songs, coverUrl) = loadYouTubePlaylist(trimmed, fallbackTitles?.importedPlaylist).getOrThrow()
+                    ImportedPlaylistData(
+                        title = title,
+                        tracks =
+                            songs.map { song ->
+                                CsvTrack(song.title, song.artists.joinToString { it.name }, song.id)
+                            },
+                        source = getString(Res.string.import_source_youtube_music),
+                        sourceYouTubePlaylistId = parsePlaylistId(trimmed),
+                        coverUrl = coverUrl,
+                    )
+                } else {
+                    UnifiedPlaylistImporter.parseFromInput(trimmed, fallbackTitles, onProgress).getOrThrow()
+                }
+            if (data.tracks.size > MAX_PLAYLIST_TRACKS) throw ImportException(ImportErrorKey.TooManyTracks)
+            if (data.csv == null && data.tracks.isEmpty()) throw ImportException(ImportErrorKey.NoTracksToImport)
+            Result.success(data)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
 
     suspend fun loadYouTubePlaylist(
         input: String,
         fallbackTitle: String? = null,
     ): Result<Triple<String, List<SongItem>, String?>> =
         try {
-            val playlistId = parsePlaylistId(input) ?: error("Enter a valid YouTube or YouTube Music playlist URL")
+            val playlistId = parsePlaylistId(input) ?: throw ImportException(ImportErrorKey.InvalidYouTubeUrl)
             val sections = repository.getPlaylist(playlistId, applyContentFilters = false)
             val items = sections.values.flatten()
             val title =
                 items.filterIsInstance<PlaylistItem>().firstOrNull()?.title ?: fallbackTitle ?: getString(Res.string.imported_playlist)
             val coverUrl = items.filterIsInstance<PlaylistItem>().firstOrNull()?.thumbnail
             val songs = sections.playlistSongOccurrences()
-            check(songs.isNotEmpty()) { "The playlist has no importable songs" }
+            if (songs.isEmpty()) throw ImportException(ImportErrorKey.NoTracksToImport)
             Result.success(Triple(title, songs.take(MAX_PLAYLIST_TRACKS), coverUrl))
         } catch (error: CancellationException) {
             throw error
@@ -662,22 +698,38 @@ class PlaylistImportManager(
             return scheme == null || scheme.equals("file", ignoreCase = true)
         }
 
+        private val FEATURE_CREDIT =
+            Regex("""\s*[(\[](?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]|\s+(?:feat\.?|ft\.?|featuring)\s.*$""", RegexOption.IGNORE_CASE)
+
+        private val ARTIST_CREDIT_SEPARATOR =
+            Regex("""\s*(?:,|&|\+|/|;|\b(?:featuring|feat|ft|with|vs|and|x)\b\.?)\s*""", RegexOption.IGNORE_CASE)
+
         internal fun bestTrackMatch(
             track: CsvTrack,
             candidates: List<SongItem>,
         ): SongItem? {
             fun normalized(value: String): String = value.lowercase().filter(Char::isLetterOrDigit)
-            val title = normalized(track.title)
+
+            // YouTube Music titles credit guests ("Starboy (feat. Daft Punk)") that Spotify lists as co-artists.
+            fun normalizedTitle(value: String): String = normalized(value.replace(FEATURE_CREDIT, ""))
+            val title = normalizedTitle(track.title)
             if (title.isEmpty()) return null
+
+            fun normalizedArtist(value: String): String = value.split(ARTIST_CREDIT_SEPARATOR).joinToString(",") { normalized(it) }
             val artist = normalized(track.artist)
+            val sourceArtists = ",${normalizedArtist(track.artist)},"
             val album = normalized(track.album)
             return candidates
                 .filter { song ->
-                    normalized(song.title) == title &&
+                    normalizedTitle(song.title) == title &&
                         (
                             artist.isEmpty() || normalized(song.artists.joinToString { it.name }) == artist ||
                                 track.artist.split(',').any { sourceArtist ->
                                     song.artists.any { normalized(it.name) == normalized(sourceArtist) }
+                                } ||
+                                // Preserve commas within names without matching substrings of other artists.
+                                song.artists.any {
+                                    normalized(it.name).length >= 3 && ",${normalizedArtist(it.name)}," in sourceArtists
                                 }
                         ) &&
                         (

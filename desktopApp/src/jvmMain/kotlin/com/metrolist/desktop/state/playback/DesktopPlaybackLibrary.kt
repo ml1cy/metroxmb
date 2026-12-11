@@ -8,9 +8,11 @@ import com.metrolist.desktop.history.HistoryRepository
 import com.metrolist.desktop.history.HistoryStat
 import com.metrolist.desktop.state.content.PlaylistAlbumState
 import com.metrolist.shared.api.PlaylistSongAlreadyPresentException
+import com.metrolist.shared.api.YouTubeRepository
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.distinctPlaylistItems
 import com.metrolist.shared.db.preserveKnownPlaylistEditability
+import com.metrolist.shared.db.readOnlyPlaylistItems
 import com.metrolist.shared.db.selectablePlaylistItems
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
@@ -39,6 +41,7 @@ import kotlin.time.Duration.Companion.seconds
 internal class DesktopPlaybackLibrary(
     private val scope: CoroutineScope,
     database: () -> MusicDatabase,
+    repository: () -> YouTubeRepository = { GlobalYouTubeRepository.instance },
     private val loadPlaylists: suspend (Boolean, (List<PlaylistItem>) -> Unit) -> List<PlaylistItem> = { signedIn, publishLocal ->
         val local =
             withContext(Dispatchers.IO) {
@@ -51,9 +54,18 @@ internal class DesktopPlaybackLibrary(
             }
         publishLocal(local)
         if (!signedIn) {
-            local
+            // Saved online playlists follow as read-only entries that only show membership.
+            local +
+                withContext(Dispatchers.IO) {
+                    val dao = database().dao()
+                    val saved = dao.playlistsByCreateDateAsc().first()
+                    val playtimes = dao.playlistLibraryStats(saved.map { it.id }).associate { it.playlistId to it.playtime }
+                    saved
+                        .readOnlyPlaylistItems(signedIn, playtimes = playtimes)
+                        .filterNot { LibraryDeletionTracker.isDeleted(it) }
+                }
         } else {
-            val result = GlobalYouTubeRepository.instance.getUserPlaylistsResult()
+            val result = repository().getUserPlaylistsResult()
             local +
                 database()
                     .preserveKnownPlaylistEditability(result.items, result.unresolvedPlaylistEditabilityIds)
@@ -72,17 +84,25 @@ internal class DesktopPlaybackLibrary(
                 .first()
                 .mapTo(mutableSetOf()) { it.song.id }
         } else {
-            GlobalYouTubeRepository.instance.playlistSongIds(playlistId)
+            repository().playlistSongIds(playlistId)
+        }
+    },
+    private val playlistContainsSong: suspend (String, String) -> Boolean = { playlistId, songId ->
+        if (playlistId.startsWith("LP")) {
+            database().dao().checkInPlaylist(playlistId, songId) > 0
+        } else {
+            repository().playlistContainsSong(playlistId, songId)
         }
     },
     private val addLocalBatch: (suspend (String, List<SongItem>) -> PlaylistAddBatchResult)? = { playlistId, songs ->
         addSongsToLocalPlaylist(database(), playlistId, songs)
     },
     private val addSong: suspend (String, SongItem, Boolean) -> Result<Unit> = { playlistId, song, local ->
-        if (local) {
-            addSongToStoredPlaylist(database(), GlobalYouTubeRepository.instance, playlistId, song)
+        val storedDatabase = database()
+        if (local || storedDatabase.dao().findPlaylistEntity(playlistId) != null) {
+            addSongToStoredPlaylist(storedDatabase, repository(), playlistId, song)
         } else {
-            GlobalYouTubeRepository.instance.addToPlaylist(playlistId, song.id, allowDuplicate = true)
+            repository().addToPlaylist(playlistId, song.id, allowDuplicate = false)
         }
     },
 ) {
@@ -141,6 +161,7 @@ internal class DesktopPlaybackLibrary(
         val generation = ++playlistRequestGeneration
         fetchUserPlaylistsJob?.cancel()
         isUserPlaylistsLoading = true
+        userPlaylists = emptyList()
         userPlaylistMembership = emptySet()
 
         fun isCurrent() = generation == playlistRequestGeneration && showAddToPlaylistSongs == songs
@@ -167,13 +188,24 @@ internal class DesktopPlaybackLibrary(
                                 async {
                                     val contains =
                                         try {
-                                            permits.withPermit { playlistSongIds(playlist.id).containsAll(selectedIds) }
+                                            permits.withPermit {
+                                                // A single song needs no full membership list; remote lookups stop at the first match.
+                                                val single = selectedIds.singleOrNull()
+                                                if (single != null) {
+                                                    playlistContainsSong(playlist.id, single)
+                                                } else {
+                                                    playlistSongIds(playlist.id).containsAll(selectedIds)
+                                                }
+                                            }
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (_: Exception) {
                                             false
                                         }
-                                    if (contains) playlist.id.removePrefix("VL") else null
+                                    val id = playlist.id.removePrefix("VL")
+                                    // Publish each match as it arrives so slow lookups never hold back the others.
+                                    if (contains && isCurrent()) userPlaylistMembership = userPlaylistMembership + id
+                                    if (contains) id else null
                                 }
                             }.awaitAll()
                             .filterNotNull()
@@ -252,8 +284,14 @@ internal class DesktopPlaybackLibrary(
                         if (local) {
                             null
                         } else {
-                            withTimeoutOrNull(PLAYLIST_ADD_TIMEOUT) { playlistSongIds(playlistId).toMutableSet() }
-                                ?: throw PlaylistAdditionStopped(0, songs.size, false)
+                            // Membership only skips known songs; when it cannot load, as offline, non-duplicate adds still skip them.
+                            try {
+                                withTimeoutOrNull(PLAYLIST_ADD_TIMEOUT) { playlistSongIds(playlistId).toMutableSet() }
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                     while (playlistAddCompleted < songs.size) {
                         currentCoroutineContext().ensureActive()
@@ -300,7 +338,7 @@ internal class DesktopPlaybackLibrary(
                     playlistAddTotal = 0
                 }
             if (result.isSuccess && PlaylistAlbumState.selectedPlaylistId == playlistId) {
-                PlaylistAlbumState.fetchPlaylistData(playlistId, addToHistory = false)
+                PlaylistAlbumState.fetchPlaylistData(playlistId, addToHistory = false, forceRefresh = true)
             }
             onResult(result)
         }

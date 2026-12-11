@@ -1,8 +1,5 @@
 package com.metrolist.android.xmb
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +13,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.discord.DiscordLoginFlow
 import com.metrolist.android.playback.LocalPlayerConnection
+import com.metrolist.android.ui.screens.settings.carLightsSettings
+import com.metrolist.android.utils.copyToClipboard
 import com.metrolist.shared.discord.DiscordRpcManager
 import com.metrolist.shared.discord.openDiscordUrl
 import com.metrolist.shared.generated.resources.Res
@@ -40,6 +39,7 @@ internal fun rememberAndroidIntegrationsHost(): SharedIntegrationsHost {
     val duration by playerConnection?.duration?.collectAsState(initial = 0L) ?: remember { mutableLongStateOf(0L) }
     val playbackSpeed by playerConnection?.playbackSpeedFlow?.collectAsState() ?: remember { mutableFloatStateOf(1f) }
     val isPlaying by playerConnection?.isPlaying?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val isLoading by playerConnection?.isPlaybackLoading?.collectAsState() ?: remember { mutableStateOf(false) }
     val discordLoginInProgress = DiscordLoginFlow.isActive
 
     LaunchedEffect(discordLoginInProgress) {
@@ -67,6 +67,7 @@ internal fun rememberAndroidIntegrationsHost(): SharedIntegrationsHost {
                     durationMs = duration,
                     isPlaying = isPlaying,
                     playbackSpeed = playbackSpeed,
+                    isLoading = isLoading,
                 )
             },
         onStartDiscordLogin = { session ->
@@ -81,15 +82,6 @@ internal fun rememberAndroidIntegrationsHost(): SharedIntegrationsHost {
         onOpenUrl = { url -> runCatching { context.openDiscordUrl(url) } },
         onCopyText = { label, text -> context.copyToClipboard(label, text, copiedMessage) },
         onMessage = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+        carLightsSettings = carLightsSettings(),
     )
-}
-
-private fun Context.copyToClipboard(
-    label: String,
-    text: String,
-    copiedMessage: String,
-) {
-    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(this, copiedMessage, Toast.LENGTH_SHORT).show()
 }

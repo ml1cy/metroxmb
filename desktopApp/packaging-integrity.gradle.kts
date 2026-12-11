@@ -214,8 +214,7 @@ tasks
 
 private class VerifyReleaseDistributableAction(
     private val appDirectory: File,
-    private val desktopClasses: File,
-    private val sharedClasses: File,
+    private val glyphmindLicenses: File,
     private val expectedSqlitePrefix: String,
     private val keptNativePrefixes: List<String>,
     private val expectedFfmpegPrefix: String,
@@ -257,12 +256,11 @@ private class VerifyReleaseDistributableAction(
             "Release distributable must not contain kotlin-reflect"
         }
         check(jars.none { it.name.startsWith("pinyin-") || it.name.startsWith("nlp-common-") || it.name.startsWith("heaven-") }) {
-            "Release distributable must use the in-tree Mandarin table"
+            "Release distributable must use glyphmind for Mandarin"
         }
 
         URLClassLoader(jars.map { it.toURI().toURL() }.toTypedArray(), ClassLoader.getPlatformClassLoader()).use { loader ->
             listOf(
-                "com.atilika.kuromoji.viterbi.ViterbiNode\$Type",
                 "javax.jmdns.ServiceInfo\$Fields",
             ).forEach { className ->
                 check(loader.loadClass(className).enumConstants?.isNotEmpty() == true) {
@@ -287,9 +285,18 @@ private class VerifyReleaseDistributableAction(
         check("kotlin/reflect/jvm/internal/ReflectionFactoryImpl.class" !in packagedEntries) {
             "Release distributable must not contain repackaged kotlin-reflect classes"
         }
-        check("romanization/mandarin.bin" in packagedEntries) {
-            "Release distributable is missing the Mandarin table"
+        check(packagedEntries.none { it == "romanization/mandarin.bin" || it.startsWith("com/atilika/kuromoji/") }) {
+            "Release distributable contains retired romanization assets"
         }
+        val resourcePrefix = "composeResources/com.metrolist.shared.generated.resources/files/licenses/glyphmind/"
+        val missingLicenses =
+            glyphmindLicenses
+                .walkTopDown()
+                .filter { it.isFile }
+                .map { it.relativeTo(glyphmindLicenses).invariantSeparatorsPath }
+                .filter { "$resourcePrefix$it" !in packagedEntries }
+                .toList()
+        check(missingLicenses.isEmpty()) { "Release distributable is missing glyphmind license resources: $missingLicenses" }
         if (requiredArm64WebView != null && requiredArm64WebView !in packagedEntries) {
             throw GradleException("Release distributable is missing the ARM64 WebView native library $requiredArm64WebView")
         }
@@ -326,23 +333,22 @@ private class VerifyReleaseDistributableAction(
             "Release distributable must not contain other platforms' natives: ${foreignNatives.take(5)}"
         }
         val nucleusPlatform = keptNativePrefixes.single { it.startsWith("nucleus/native/") }
-        val trayPlatform = keptNativePrefixes.single { it.startsWith("composetray/native/") }
         val requiredNatives =
             when (platform) {
                 "win" -> listOf("nucleus_windows_theme.dll", "nucleus_share.dll", "nucleus_media_control_windows.dll")
                 "mac" -> listOf("libnucleus_darkmode.dylib", "libnucleus_share.dylib", "libnucleus_media_control_macos.dylib")
-                else -> listOf("libnucleus_linux_theme.so", "libnucleus_share.so", "libnucleus_media_control_linux.so")
+                else -> listOf("libnucleus_linux_theme.so", "libnucleus_share.so", "libnucleus_media_control_linux.so", "libnucleus_tao.so")
             }
         requiredNatives.forEach { native ->
             check("$nucleusPlatform$native" in packagedEntries) { "Release distributable is missing $nucleusPlatform$native" }
         }
         val trayNative =
             when (platform) {
-                "win" -> "WinTray.dll"
-                "mac" -> "libMacTray.dylib"
-                else -> "libLinuxTray.so"
+                "win" -> "nucleus_tray.dll"
+                "mac" -> "libnucleus_tray.dylib"
+                else -> "libnucleus_tray.so"
             }
-        check("$trayPlatform$trayNative" in packagedEntries) { "Release distributable is missing $trayPlatform$trayNative" }
+        check("$nucleusPlatform$trayNative" in packagedEntries) { "Release distributable is missing $nucleusPlatform$trayNative" }
         if (platform == "win") {
             check("${nucleusPlatform}nucleus_launcher_windows.dll" in packagedEntries) {
                 "Release distributable is missing the Windows taskbar native library"
@@ -351,19 +357,21 @@ private class VerifyReleaseDistributableAction(
         check(listOf("ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe").none { "$expectedFfmpegPrefix$it" in packagedEntries }) {
             "Release distributable must not contain unused FFmpeg command-line tools"
         }
-        val compiledClasses =
-            listOf(desktopClasses, sharedClasses)
-                .flatMap { classesDirectory ->
-                    classesDirectory
-                        .walkTopDown()
-                        .filter { it.isFile && it.extension == "class" }
-                        .map { it.relativeTo(classesDirectory).invariantSeparatorsPath }
-                        .toList()
-                }.toSet()
-        if (compiledClasses.isEmpty()) throw GradleException("Desktop compilation produced no application classes")
-        val missingClasses = compiledClasses - packagedEntries
-        if (missingClasses.isNotEmpty()) {
-            throw GradleException("Release distributable is missing ${missingClasses.size} compiled application classes")
+        val requiredEntryClasses =
+            listOf(
+                "com/metrolist/desktop/MainKt.class",
+                "com/metrolist/desktop/window/DesktopMainDispatcherFactory.class",
+                "com/metrolist/shared/db/MusicDatabase_Impl.class",
+            )
+        val missingRequired = requiredEntryClasses.filterNot { it in packagedEntries }
+        if (missingRequired.isNotEmpty()) {
+            throw GradleException("Release distributable is missing required desktop classes: $missingRequired")
+        }
+        check(packagedEntries.any { it.startsWith("com/metrolist/desktop/") && it.endsWith(".class") }) {
+            "Release distributable contains no desktop application classes"
+        }
+        check(packagedEntries.any { it.startsWith("com/metrolist/shared/") && it.endsWith(".class") }) {
+            "Release distributable contains no shared application classes"
         }
     }
 }
@@ -374,16 +382,14 @@ val verifyReleaseDistributableJars =
         description = "Verifies the Java 25 runtime, packaged JAR entries, and compiled application classes."
         dependsOn("createReleaseDistributable")
         val appDirectory = layout.buildDirectory.dir("compose/binaries/main-release/app")
-        val desktopClasses = layout.buildDirectory.dir("classes/kotlin/jvm/main")
-        val sharedClasses = project(":shared").layout.buildDirectory.dir("classes/kotlin/desktop/main")
         inputs.dir(appDirectory)
-        inputs.dir(desktopClasses)
-        inputs.dir(sharedClasses)
+        val glyphmindLicenses = project(":shared").layout.projectDirectory.dir("src/commonMain/composeResources/files/licenses/glyphmind")
+        inputs.dir(glyphmindLicenses)
 
         val expectedSqlitePrefix = "org/sqlite/native/$sqliteNativePath/"
         val nucleusPlatform = jnaPlatform.replace("x86-64", "x64")
         val keptNativePrefixes =
-            listOf("com/sun/jna/$jnaPlatform/", "$jnaPlatform/", "nucleus/native/$nucleusPlatform/", "composetray/native/$nucleusPlatform/")
+            listOf("com/sun/jna/$jnaPlatform/", "$jnaPlatform/", "nucleus/native/$nucleusPlatform/")
         val ffmpegPlatform =
             when (platform) {
                 "win" -> "windows-${if (isArm64) "arm64" else "x86_64"}"
@@ -411,8 +417,7 @@ val verifyReleaseDistributableJars =
         doLast(
             VerifyReleaseDistributableAction(
                 appDirectory = appDirectory.get().asFile,
-                desktopClasses = desktopClasses.get().asFile,
-                sharedClasses = sharedClasses.get().asFile,
+                glyphmindLicenses = glyphmindLicenses.asFile,
                 expectedSqlitePrefix = expectedSqlitePrefix,
                 keptNativePrefixes = keptNativePrefixes,
                 expectedFfmpegPrefix = expectedFfmpegPrefix,

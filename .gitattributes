@@ -1,1 +1,4 @@
+
 *.mp4 filter=lfs diff=lfs merge=lfs -text
+# Preserve bundled upstream license text verbatim.
+shared/src/commonMain/composeResources/files/licenses/glyphmind/** -whitespace

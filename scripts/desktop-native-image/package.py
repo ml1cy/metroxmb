@@ -12,6 +12,7 @@ import subprocess
 import zipfile
 
 from verify_linux_audio import verify_linux_audio
+from toolchain import require_patched
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,14 +26,15 @@ MACOS_JDK_DYLIBS = (
 
 def archive(directory, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED) as output:
+    with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
         for path in sorted(directory.rglob('*')):
             if path.is_file():
-                info = zipfile.ZipInfo(path.relative_to(directory).as_posix())
-                info.external_attr = path.stat().st_mode << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                with path.open('rb') as source, output.open(info, 'w') as target:
-                    shutil.copyfileobj(source, target)
+                output.write(
+                    path,
+                    arcname=path.relative_to(directory).as_posix(),
+                    compress_type=zipfile.ZIP_DEFLATED,
+                    compresslevel=9,
+                )
 
 
 def validate_windows(image):
@@ -211,6 +213,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--graalvm', type=Path, default=Path(os.environ['GRAALVM_HOME']) if os.environ.get('GRAALVM_HOME') else None)
     args = parser.parse_args()
+    if args.graalvm and args.platform == 'macos-arm64':
+        require_patched(args.graalvm.resolve())
     # Same precedence as Gradle: an ORG_GRADLE_PROJECT_ override beats gradle.properties.
     version = os.environ.get('ORG_GRADLE_PROJECT_appVersion') or next(line.split('=',1)[1] for line in (ROOT/'gradle.properties').read_text().splitlines() if line.startswith('appVersion='))
     output = package(args.image.resolve(), args.platform, args.output.resolve(), version, args.graalvm.resolve() if args.graalvm else None)

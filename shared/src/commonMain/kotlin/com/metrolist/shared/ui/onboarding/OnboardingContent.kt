@@ -188,6 +188,7 @@ private fun OnboardingPageLayout(
             WelcomeBackdrop(paused, onFinished = { onPausedChange(true) })
         }
         BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            // Material's expanded width class starts at 840 dp.
             val wide = maxWidth >= 840.dp && maxWidth > maxHeight
             val gutter = if (wide) 56.dp else 24.dp
             val stageWidth = minOf(maxWidth, 600.dp)
