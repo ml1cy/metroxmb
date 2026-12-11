@@ -235,6 +235,7 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 import kotlin.time.Clock
+import kotlin.time.TimeSource
 
 /** Local wall-clock time, which picks the month's color, the brightness and the clock text. */
 data class XmbTime(
@@ -350,8 +351,17 @@ fun XmbApp(
     // The registries are built by their own composable (XmbRegistries), which reruns only when a
     // setting changes: building every settings page on each key press made menus lag.
     var registry by remember { mutableStateOf<SettingsUiRegistry?>(null) }
-    services?.settings?.let { host ->
-        XmbRegistries(host, settingsRevision, onLogin = { provider -> scrobbleSignIn = provider }) { registry = it }
+    // Built after the first frames: the menu opens on Music, and the settings registries (hundreds
+    // of rows and strings) would otherwise hold up the XMB's first frame.
+    var registriesReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        repeat(REGISTRY_DELAY_FRAMES) { withFrameMillis {} }
+        registriesReady = true
+    }
+    if (registriesReady) {
+        services?.settings?.let { host ->
+            XmbRegistries(host, settingsRevision, onLogin = { provider -> scrobbleSignIn = provider }) { registry = it }
+        }
     }
     val systemPages = services?.settings?.system
     val drawnPages = systemPages?.drawn.orEmpty()
@@ -2056,6 +2066,9 @@ private const val FLING_SLOWDOWN_MS = 12L
 private const val CYCLE_MS = 45_000L
 private const val CYCLE_FADE_MS = 1500
 
+/** How many frames the XMB draws before it builds the settings registries. */
+private const val REGISTRY_DELAY_FRAMES = 2
+
 /** How often the idle timer checks for the visualizer. */
 private const val IDLE_CHECK_MS = 1000L
 
@@ -2096,6 +2109,7 @@ private fun XmbRegistries(
     onLogin: (ScrobbleProvider) -> Unit,
     publish: (SettingsUiRegistry?) -> Unit,
 ) {
+    val started = remember { TimeSource.Monotonic.markNow() }
     val settingsRegistry = rememberMetrolistSettingsRegistry(settings.host(), revision)
     val integrationsRegistry =
         settings.integrations?.let { integrations ->
@@ -2111,5 +2125,12 @@ private fun XmbRegistries(
                 settingsRegistry.rootGroups + integrationsRegistry.rootGroups,
             )
         }
-    SideEffect { publish(merged) }
+    val logged = remember { booleanArrayOf(false) }
+    SideEffect {
+        publish(merged)
+        if (!logged[0]) {
+            logged[0] = true
+            XmbLogBook.i("Startup", "Settings registries built in ${started.elapsedNow().inWholeMilliseconds} ms")
+        }
+    }
 }
