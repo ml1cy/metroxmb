@@ -9,7 +9,6 @@
 package com.metrolist.shared.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -19,12 +18,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -50,31 +47,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.metrolist.shared.api.ScrobbleApiException
+import com.metrolist.shared.api.ScrobbleFailureDisposition
 import com.metrolist.shared.api.lastfm.LastFM
 import com.metrolist.shared.api.lastfm.LastFmLoginFailure
 import com.metrolist.shared.api.lastfm.lastFmLoginFailure
 import com.metrolist.shared.api.listenbrainz.ListenBrainz
+import com.metrolist.shared.api.teal.TealFm
 import com.metrolist.shared.discord.DiscordActivity
 import com.metrolist.shared.discord.DiscordActivityBuilder
 import com.metrolist.shared.discord.DiscordAuthSession
 import com.metrolist.shared.discord.DiscordDefaults
 import com.metrolist.shared.discord.DiscordErrorInfo
 import com.metrolist.shared.discord.DiscordPlaybackUpdate
-import com.metrolist.shared.discord.DiscordPresence
 import com.metrolist.shared.discord.DiscordRpcManager
 import com.metrolist.shared.discord.DiscordUser
 import com.metrolist.shared.discord.discordPlaybackTimestamps
-import com.metrolist.shared.discord.discordSettingsVisible
 import com.metrolist.shared.discord.resolveDiscordButtonLabel
+import com.metrolist.shared.discord.setDiscordSettingsVisible
 import com.metrolist.shared.generated.resources.*
 import com.metrolist.shared.listentogether.ListenTogetherManager
 import com.metrolist.shared.model.SongItem
@@ -84,13 +79,11 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.PopupContent
-import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.icons.MetrolistIconsBrand
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
 import com.metrolist.shared.ui.playback.wholeSecondPosition
 import com.metrolist.shared.utils.MetrolistClock
-import com.metrolist.shared.utils.formatDuration
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.pluralStringResource
@@ -115,6 +108,7 @@ data class SharedIntegrationsHost(
     val onCopyText: (String, String) -> Unit = { _, _ -> },
     val onShareText: ((String) -> Unit)? = null,
     val onMessage: (String) -> Unit = {},
+    val carLightsSettings: List<SettingsGroupRegistration>? = null,
 )
 
 data class IntegrationPlaybackState(
@@ -125,12 +119,53 @@ data class IntegrationPlaybackState(
     val durationMs: Long = 0,
     val isPlaying: Boolean = false,
     val playbackSpeed: Float = 1f,
+    val isLoading: Boolean = false,
 )
 
-private enum class ScrobbleLoginProvider {
-    LAST_FM,
-    LISTEN_BRAINZ,
-}
+private var ScrobbleProvider.scrobbleEnabled: Boolean
+    get() =
+        when (this) {
+            ScrobbleProvider.LAST_FM -> Settings.shared.lastFmEnabled
+            ScrobbleProvider.LISTEN_BRAINZ -> Settings.shared.listenBrainzEnabled
+            ScrobbleProvider.SONOSPHERE -> Settings.shared.sonosphereEnabled
+            ScrobbleProvider.TEAL -> Settings.shared.tealEnabled
+        }
+    set(value) {
+        when (this) {
+            ScrobbleProvider.LAST_FM -> Settings.shared.lastFmEnabled = value
+            ScrobbleProvider.LISTEN_BRAINZ -> Settings.shared.listenBrainzEnabled = value
+            ScrobbleProvider.SONOSPHERE -> Settings.shared.sonosphereEnabled = value
+            ScrobbleProvider.TEAL -> Settings.shared.tealEnabled = value
+        }
+    }
+
+private var ScrobbleProvider.scrobbleNowPlaying: Boolean
+    get() =
+        when (this) {
+            ScrobbleProvider.LAST_FM -> Settings.shared.lastFmUseNowPlaying
+            ScrobbleProvider.LISTEN_BRAINZ -> Settings.shared.listenBrainzUseNowPlaying
+            ScrobbleProvider.SONOSPHERE -> Settings.shared.sonosphereUseNowPlaying
+            ScrobbleProvider.TEAL -> Settings.shared.tealUseNowPlaying
+        }
+    set(value) {
+        when (this) {
+            ScrobbleProvider.LAST_FM -> Settings.shared.lastFmUseNowPlaying = value
+            ScrobbleProvider.LISTEN_BRAINZ -> Settings.shared.listenBrainzUseNowPlaying = value
+            ScrobbleProvider.SONOSPHERE -> Settings.shared.sonosphereUseNowPlaying = value
+            ScrobbleProvider.TEAL -> Settings.shared.tealUseNowPlaying = value
+        }
+    }
+
+@Composable
+private fun scrobbleProviderName(provider: ScrobbleProvider): String =
+    stringResource(
+        when (provider) {
+            ScrobbleProvider.LAST_FM -> Res.string.brand_lastfm
+            ScrobbleProvider.LISTEN_BRAINZ -> Res.string.brand_listenbrainz
+            ScrobbleProvider.SONOSPHERE -> Res.string.brand_sonosphere
+            ScrobbleProvider.TEAL -> Res.string.brand_teal
+        },
+    )
 
 /**
  * XMB Music: the integrations pages for the XMB's settings column (the stock screen is gone). The
@@ -141,7 +176,7 @@ private enum class ScrobbleLoginProvider {
 fun rememberIntegrationsRegistry(
     host: SharedIntegrationsHost,
     revision: Int,
-    onOpenLogin: (lastFm: Boolean) -> Unit,
+    onOpenLogin: (ScrobbleProvider) -> Unit,
 ): SettingsUiRegistry {
     val scope = rememberCoroutineScope()
     val accessToken by DiscordRpcManager.accessTokenFlow.collectAsState()
@@ -149,6 +184,7 @@ fun rememberIntegrationsRegistry(
     val currentUser by DiscordRpcManager.currentUser.collectAsState()
     val discordError by DiscordRpcManager.lastError.collectAsState()
     var accountRevision by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(currentUser, accessToken) {
         if (accessToken.isNullOrBlank()) return@LaunchedEffect
         currentUser?.let { user ->
@@ -164,7 +200,7 @@ fun rememberIntegrationsRegistry(
         connectionStatus = connectionStatus,
         currentUser = currentUser,
         discordError = discordError,
-        onOpenLogin = { onOpenLogin(it == ScrobbleLoginProvider.LAST_FM) },
+        onOpenLogin = onOpenLogin,
         onAccountsChanged = { accountRevision++ },
         onDisconnectScrobble = { provider ->
             scope.launch {
@@ -183,7 +219,7 @@ private fun buildIntegrationsRegistry(
     connectionStatus: DiscordRpcManager.Status,
     currentUser: DiscordUser?,
     discordError: DiscordErrorInfo?,
-    onOpenLogin: (ScrobbleLoginProvider) -> Unit,
+    onOpenLogin: (ScrobbleProvider) -> Unit,
     onAccountsChanged: () -> Unit,
     onDisconnectScrobble: (ScrobbleProvider) -> Unit,
 ): SettingsUiRegistry {
@@ -193,8 +229,6 @@ private fun buildIntegrationsRegistry(
     val discordLoggedIn = !accessToken.isNullOrBlank()
     val discordSettingsEnabled = settings.enableDiscordIntegration && discordLoggedIn
     val showAllDiscordSettings = settings.enableDiscordIntegration && !discordLoggedIn
-    val lastFmAccount = ScrobbleSessions.current(ScrobbleProvider.LAST_FM)
-    val listenBrainzAccount = ScrobbleSessions.current(ScrobbleProvider.LISTEN_BRAINZ)
     val discordStatus =
         when {
             host.discordLoginInProgress || connectionStatus == DiscordRpcManager.Status.Authorizing -> {
@@ -220,9 +254,13 @@ private fun buildIntegrationsRegistry(
             SettingsChoice("3", stringResource(Res.string.discord_activity_watching)),
             SettingsChoice("5", stringResource(Res.string.discord_activity_competing)),
         )
-    val refreshSuccess = stringResource(Res.string.discord_refresh_queued)
-    val refreshRateLimited = stringResource(Res.string.discord_refresh_rate_limited)
-    val refreshError = stringResource(Res.string.discord_refresh_error)
+    val presenceStrings = rememberDiscordPresenceStrings()
+    var discordEditMode by remember { mutableStateOf(false) }
+    var discordEditTarget by remember { mutableStateOf<DiscordEditTarget?>(null) }
+    var confirmDiscordLogout by remember { mutableStateOf(false) }
+    val discordPreviewPlayback = host.playback?.takeIf { it.isPlaying } ?: discordExamplePlayback()
+    val discordTemplateContext =
+        DiscordTemplateContext(discordPreviewPlayback, presenceStrings.unknownArtist, presenceStrings.unknownAlbum)
 
     fun notifyDiscordChanged() {
         DiscordRpcManager.notifySettingsChanged()
@@ -265,18 +303,14 @@ private fun buildIntegrationsRegistry(
                 }
             }
             if (discordLoggedIn) {
-                action(
-                    id = "discordLogout",
-                    title = discordUsername.ifBlank { stringResource(Res.string.discord_logged_in) },
-                    description = discordStatus,
-                    valueLabel = stringResource(Res.string.discord_logout),
-                    confirmationMessage = stringResource(Res.string.account_logout_confirm),
-                ) {
-                    DiscordRpcManager.logout()
-                    settings.discordUsername = ""
-                    settings.discordName = ""
-                    settings.discordAvatar = ""
-                    onAccountsChanged()
+                custom("discordAccountRow", discordUsername.ifBlank { stringResource(Res.string.discord_logged_in) }) {
+                    DiscordAccountRow(
+                        username = discordUsername.ifBlank { stringResource(Res.string.discord_logged_in) },
+                        status = discordStatus,
+                        avatarUrl = currentUser?.avatar ?: settings.discordAvatar.takeIf { it.isNotBlank() },
+                        enabled = settings.enableDiscordIntegration,
+                        onLogout = { confirmDiscordLogout = true },
+                    )
                 }
             } else {
                 action(
@@ -298,68 +332,39 @@ private fun buildIntegrationsRegistry(
             description = stringResource(Res.string.discord_presence_status_warning),
             enabled = discordSettingsEnabled,
         ) {
-            host.playback?.takeIf { settings.enableDiscordIntegration }?.let { playback ->
+            if (settings.enableDiscordIntegration) {
                 custom("discordPreview", stringResource(Res.string.discord_rich_presence)) {
                     val position =
-                        host.playbackPosition?.let { source ->
+                        host.playbackPosition?.takeIf { host.playback?.isPlaying == true }?.let { source ->
                             remember(source) { source.wholeSecondPosition() }.collectAsState(source.value).value
-                        } ?: playback.positionMs
-                    val previewPlayback = playback.copy(positionMs = position)
-                    DiscordPresencePreview(
+                        } ?: discordPreviewPlayback.positionMs
+                    val previewPlayback = discordPreviewPlayback.copy(positionMs = position)
+                    DiscordPresenceCard(
                         activity =
                             buildDiscordActivity(
                                 previewPlayback,
                                 settings,
-                                unknownArtist = stringResource(Res.string.unknown_artist),
-                                unknownAlbum = stringResource(Res.string.discord_unknown_album),
-                                button1Default = stringResource(Res.string.discord_button1_text_default),
-                                button2Default = stringResource(Res.string.discord_button2_text_default),
+                                unknownArtist = presenceStrings.unknownArtist,
+                                unknownAlbum = presenceStrings.unknownAlbum,
+                                button1Default = presenceStrings.button1Default,
+                                button2Default = presenceStrings.button2Default,
                             ),
                         playback = previewPlayback,
-                        onOpenUrl = host.onOpenUrl,
                         enabled = discordSettingsEnabled,
+                        editMode = discordEditMode,
+                        onToggleEditMode = { discordEditMode = it },
+                        onOpenUrl = host.onOpenUrl,
+                        onEditField = { target -> discordEditTarget = target },
                     )
                 }
             }
-            val unknownArtist = stringResource(Res.string.unknown_artist)
-            val unknownAlbum = stringResource(Res.string.discord_unknown_album)
-            val button1Default = stringResource(Res.string.discord_button1_text_default)
-            val button2Default = stringResource(Res.string.discord_button2_text_default)
             action(
                 id = "refreshPresence",
                 title = stringResource(Res.string.discord_refresh_rpc),
                 description = stringResource(Res.string.discord_refresh_rpc_description),
                 enabled = discordLoggedIn && settings.enableDiscordIntegration && host.playback != null,
             ) {
-                val playback = host.playback?.copy(positionMs = host.currentPositionMs())
-                val result =
-                    if (playback == null) {
-                        DiscordRpcManager.RefreshResult.NotReady
-                    } else {
-                        DiscordRpcManager.refreshPresence(
-                            buildDiscordActivity(
-                                playback,
-                                settings,
-                                unknownArtist = unknownArtist,
-                                unknownAlbum = unknownAlbum,
-                                button1Default = button1Default,
-                                button2Default = button2Default,
-                            ),
-                            playback.song.id,
-                            playback.isPlaying,
-                        )
-                    }
-                host.onMessage(
-                    when (result) {
-                        DiscordRpcManager.RefreshResult.Queued -> refreshSuccess
-
-                        DiscordRpcManager.RefreshResult.RateLimited -> refreshRateLimited
-
-                        DiscordRpcManager.RefreshResult.NotReady,
-                        DiscordRpcManager.RefreshResult.Error,
-                        -> refreshError
-                    },
-                )
+                refreshDiscordPresence(host, presenceStrings)
             }
         }
         group("discordAdvanced", stringResource(Res.string.advanced), enabled = discordSettingsEnabled) {
@@ -370,6 +375,8 @@ private fun buildIntegrationsRegistry(
                 description = stringResource(Res.string.settings_discord_advanced_summary),
             ) {
                 settings.discordAdvancedMode = it
+                // Edit mode edits templates, which only apply while advanced mode is on.
+                if (!it) discordEditMode = false
                 notifyDiscordChanged()
             }
             if (settings.discordAdvancedMode || showAllDiscordSettings) {
@@ -384,33 +391,57 @@ private fun buildIntegrationsRegistry(
                     settings.discordActivityType = it
                     notifyDiscordChanged()
                 }
-                text(
-                    id = "discordActivityName",
-                    title = stringResource(Res.string.discord_activity_name),
-                    value = settings.discordActivityName,
-                    placeholder = stringResource(Res.string.discord_listen_to_metrolist),
-                    description = stringResource(Res.string.settings_discord_activity_name_summary),
-                ) {
-                    settings.discordActivityName = it
-                    notifyDiscordChanged()
+                custom("discordActivityNameEditor", stringResource(Res.string.discord_activity_name)) {
+                    DiscordTemplateEditorRow(
+                        title = stringResource(Res.string.discord_activity_name),
+                        rendered =
+                            discordTemplateContext.renderDiscordTemplate(
+                                DiscordEditTarget.ACTIVITY_NAME,
+                                settings.discordActivityName,
+                                presenceStrings.button1Default,
+                                presenceStrings.button2Default,
+                            ),
+                        enabled = discordSettingsEnabled,
+                    ) { discordEditTarget = DiscordEditTarget.ACTIVITY_NAME }
                 }
-                text(
-                    id = "discordStateTemplate",
-                    title = stringResource(Res.string.discord_state),
-                    description = stringResource(Res.string.discord_available_variables_body),
-                    value = settings.discordStateTemplate,
-                ) {
-                    settings.discordStateTemplate = it
-                    notifyDiscordChanged()
+                custom("discordStateEditor", stringResource(Res.string.discord_state)) {
+                    DiscordTemplateEditorRow(
+                        title = stringResource(Res.string.discord_state),
+                        rendered =
+                            discordTemplateContext.renderDiscordTemplate(
+                                DiscordEditTarget.STATE,
+                                settings.discordStateTemplate,
+                                presenceStrings.button1Default,
+                                presenceStrings.button2Default,
+                            ),
+                        enabled = discordSettingsEnabled,
+                    ) { discordEditTarget = DiscordEditTarget.STATE }
                 }
-                text(
-                    id = "discordDetailsTemplate",
-                    title = stringResource(Res.string.details),
-                    description = stringResource(Res.string.discord_available_variables_body),
-                    value = settings.discordDetailsTemplate,
-                ) {
-                    settings.discordDetailsTemplate = it
-                    notifyDiscordChanged()
+                custom("discordDetailsEditor", stringResource(Res.string.details)) {
+                    DiscordTemplateEditorRow(
+                        title = stringResource(Res.string.details),
+                        rendered =
+                            discordTemplateContext.renderDiscordTemplate(
+                                DiscordEditTarget.DETAILS,
+                                settings.discordDetailsTemplate,
+                                presenceStrings.button1Default,
+                                presenceStrings.button2Default,
+                            ),
+                        enabled = discordSettingsEnabled,
+                    ) { discordEditTarget = DiscordEditTarget.DETAILS }
+                }
+                custom("discordAlbumEditor", stringResource(Res.string.album)) {
+                    DiscordTemplateEditorRow(
+                        title = stringResource(Res.string.album),
+                        rendered =
+                            discordTemplateContext.renderDiscordTemplate(
+                                DiscordEditTarget.ALBUM,
+                                settings.discordAlbumTemplate,
+                                presenceStrings.button1Default,
+                                presenceStrings.button2Default,
+                            ),
+                        enabled = discordSettingsEnabled,
+                    ) { discordEditTarget = DiscordEditTarget.ALBUM }
                 }
                 switch(
                     id = "discordButton1Enabled",
@@ -422,18 +453,19 @@ private fun buildIntegrationsRegistry(
                     notifyDiscordChanged()
                 }
                 if (settings.discordButton1Enabled || showAllDiscordSettings) {
-                    text("discordButton1Text", stringResource(Res.string.discord_button1_label), value = settings.discordButton1Text) {
-                        settings.discordButton1Text = it
-                        notifyDiscordChanged()
-                    }
-                    text(
-                        id = "discordButton1Url",
-                        title = stringResource(Res.string.discord_button1_url),
-                        description = stringResource(Res.string.discord_available_url_variables_body),
-                        value = settings.discordButton1Url,
-                    ) {
-                        settings.discordButton1Url = it
-                        notifyDiscordChanged()
+                    custom("discordButton1Editor", stringResource(Res.string.discord_button_1)) {
+                        DiscordTemplateEditorRow(
+                            title = stringResource(Res.string.discord_button_1),
+                            // The helper resolves a cleared custom label to the localized default.
+                            rendered =
+                                discordTemplateContext.renderDiscordTemplate(
+                                    DiscordEditTarget.BUTTON1,
+                                    settings.discordButton1Text,
+                                    presenceStrings.button1Default,
+                                    presenceStrings.button2Default,
+                                ),
+                            enabled = discordSettingsEnabled,
+                        ) { discordEditTarget = DiscordEditTarget.BUTTON1 }
                     }
                 }
 
@@ -447,79 +479,195 @@ private fun buildIntegrationsRegistry(
                     notifyDiscordChanged()
                 }
                 if (settings.discordButton2Enabled || showAllDiscordSettings) {
-                    text("discordButton2Text", stringResource(Res.string.discord_button2_label), value = settings.discordButton2Text) {
-                        settings.discordButton2Text = it
-                        notifyDiscordChanged()
-                    }
-                    text(
-                        id = "discordButton2Url",
-                        title = stringResource(Res.string.discord_button2_url),
-                        description = stringResource(Res.string.discord_available_url_variables_body),
-                        value = settings.discordButton2Url,
-                    ) {
-                        settings.discordButton2Url = it
-                        notifyDiscordChanged()
+                    custom("discordButton2Editor", stringResource(Res.string.discord_button_2)) {
+                        DiscordTemplateEditorRow(
+                            title = stringResource(Res.string.discord_button_2),
+                            // The helper resolves a cleared custom label to the localized default.
+                            rendered =
+                                discordTemplateContext.renderDiscordTemplate(
+                                    DiscordEditTarget.BUTTON2,
+                                    settings.discordButton2Text,
+                                    presenceStrings.button1Default,
+                                    presenceStrings.button2Default,
+                                ),
+                            enabled = discordSettingsEnabled,
+                        ) { discordEditTarget = DiscordEditTarget.BUTTON2 }
                     }
                 }
             }
         }
+        discordEditTarget?.let { target ->
+            DiscordTemplateEditorDialog(
+                target = target,
+                settings = settings,
+                context = discordTemplateContext,
+                button1Default = presenceStrings.button1Default,
+                button2Default = presenceStrings.button2Default,
+                onDismiss = { discordEditTarget = null },
+                onSaved = {
+                    settings.discordAdvancedMode = true
+                    notifyDiscordChanged()
+                },
+            )
+        }
+        if (confirmDiscordLogout && discordLoggedIn) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscordLogout = false },
+                title = { Text(stringResource(Res.string.account_logout_confirm)) },
+                text = { Text(stringResource(Res.string.discord_logout_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmDiscordLogout = false
+                            discordEditMode = false
+                            DiscordRpcManager.logout()
+                            settings.discordUsername = ""
+                            settings.discordName = ""
+                            settings.discordAvatar = ""
+                            onAccountsChanged()
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(Res.string.discord_logout)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDiscordLogout = false }, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(Res.string.cancel))
+                    }
+                },
+            )
+        }
     }
 
+    val scrobbleAccounts =
+        mapOf(
+            ScrobbleProvider.LAST_FM to ScrobbleSessions.lastFmAccount.collectAsState().value,
+            ScrobbleProvider.LISTEN_BRAINZ to ScrobbleSessions.listenBrainzAccount.collectAsState().value,
+            ScrobbleProvider.SONOSPHERE to ScrobbleSessions.sonosphereAccount.collectAsState().value,
+            ScrobbleProvider.TEAL to ScrobbleSessions.tealAccount.collectAsState().value,
+        )
+    val scrobbleProviderNames = ScrobbleProvider.entries.associateWith { scrobbleProviderName(it) }
+    var scrobbleProvider by remember {
+        mutableStateOf(
+            if (settings.lastFmSessionExpired) {
+                ScrobbleProvider.LAST_FM
+            } else {
+                ScrobbleProvider.entries.firstOrNull { it.scrobbleEnabled && scrobbleAccounts[it] != null } ?: ScrobbleProvider.LAST_FM
+            },
+        )
+    }
+    val selectedScrobbleAccount = scrobbleAccounts[scrobbleProvider]
+    val selectedScrobbleReady = scrobbleProvider.scrobbleEnabled && selectedScrobbleAccount != null
+    val activeScrobblers = ScrobbleProvider.entries.filter { it.scrobbleEnabled && scrobbleAccounts[it] != null }
+    val scrobbleTimingEnabled = activeScrobblers.isNotEmpty()
+
     builder.page(
-        id = SettingsPageId.LAST_FM,
-        title = stringResource(Res.string.brand_lastfm),
+        id = SettingsPageId.SCROBBLING,
+        title = stringResource(Res.string.scrobbling),
         subtitle =
             settingsPageSubtitle(
                 stringResource(Res.string.settings_lastfm_overview),
-                integrationStatus(settings.lastFmEnabled, lastFmAccount?.account, requiresAccount = true),
+                integrationStatus(
+                    ScrobbleProvider.entries.any { it.scrobbleEnabled },
+                    activeScrobblers.joinToString { scrobbleProviderNames.getValue(it) },
+                    requiresAccount = true,
+                ),
             ),
-        icon = MetrolistIconsBrand.LastFm,
+        icon = MetrolistIcons.Outlined.MusicHistory,
         tone = SettingsTone.ROSE,
+        searchTerms = scrobbleProviderNames.values.toList(),
     ) {
-        group("lastFmMaster", "") {
-            mainSwitch(
-                id = "lastFmEnabled",
-                title = stringResource(Res.string.scrobble_enable),
-                checked = settings.lastFmEnabled,
-                description = stringResource(Res.string.lastfm_enable_description),
-            ) { settings.lastFmEnabled = it }
+        group("scrobbleService", "") {
+            choice(
+                id = "scrobbleService",
+                title = stringResource(Res.string.scrobble_service),
+                valueLabel = scrobbleProviderNames.getValue(scrobbleProvider),
+                choices = ScrobbleProvider.entries.map { SettingsChoice(it.name, scrobbleProviderNames.getValue(it)) },
+                selectedChoiceId = scrobbleProvider.name,
+            ) { id -> ScrobbleProvider.entries.firstOrNull { it.name == id }?.let { scrobbleProvider = it } }
         }
-        group("lastFmAccount", stringResource(Res.string.account), enabled = settings.lastFmEnabled) {
-            if (lastFmAccount == null) {
+        group("scrobbleProvider", scrobbleProviderNames.getValue(scrobbleProvider)) {
+            switch(
+                id = "scrobbleProviderEnabled",
+                title = stringResource(Res.string.scrobble_enable),
+                description =
+                    stringResource(
+                        when (scrobbleProvider) {
+                            ScrobbleProvider.LAST_FM -> Res.string.lastfm_enable_description
+                            ScrobbleProvider.LISTEN_BRAINZ -> Res.string.listenbrainz_enable_description
+                            ScrobbleProvider.SONOSPHERE -> Res.string.sonosphere_enable_description
+                            ScrobbleProvider.TEAL -> Res.string.teal_enable_description
+                        },
+                    ),
+                checked = scrobbleProvider.scrobbleEnabled,
+            ) { scrobbleProvider.scrobbleEnabled = it }
+        }
+        group("scrobbleAccount", stringResource(Res.string.account), enabled = scrobbleProvider.scrobbleEnabled) {
+            if (selectedScrobbleAccount == null) {
                 action(
-                    id = "lastFmLogin",
-                    title = stringResource(Res.string.lastfm_connect_account),
-                    description = stringResource(Res.string.lastfm_connect_description),
-                ) { onOpenLogin(ScrobbleLoginProvider.LAST_FM) }
+                    id = "scrobbleLogin",
+                    title =
+                        stringResource(
+                            when (scrobbleProvider) {
+                                ScrobbleProvider.LAST_FM -> Res.string.lastfm_connect_account
+                                ScrobbleProvider.LISTEN_BRAINZ -> Res.string.listenbrainz_connect_token
+                                ScrobbleProvider.SONOSPHERE -> Res.string.sonosphere_connect_token
+                                ScrobbleProvider.TEAL -> Res.string.teal_connect_account
+                            },
+                        ),
+                    description =
+                        stringResource(
+                            when (scrobbleProvider) {
+                                ScrobbleProvider.LAST_FM -> Res.string.lastfm_connect_description
+                                ScrobbleProvider.LISTEN_BRAINZ -> Res.string.listenbrainz_description
+                                ScrobbleProvider.SONOSPHERE -> Res.string.sonosphere_connect_description
+                                ScrobbleProvider.TEAL -> Res.string.teal_connect_description
+                            },
+                        ),
+                ) { onOpenLogin(scrobbleProvider) }
             } else {
+                if (scrobbleProvider == ScrobbleProvider.LAST_FM && settings.lastFmSessionExpired) {
+                    action(
+                        id = "lastFmReauth",
+                        title = stringResource(Res.string.lastfm_session_expired),
+                        description = stringResource(Res.string.lastfm_session_expired_description),
+                    ) { onOpenLogin(ScrobbleProvider.LAST_FM) }
+                }
+                val provider = scrobbleProvider
                 action(
-                    id = "lastFmLogout",
-                    title = stringResource(Res.string.lastfm_logged_in_as, lastFmAccount.account),
+                    id = "scrobbleLogout",
+                    title =
+                        stringResource(
+                            when (provider) {
+                                ScrobbleProvider.LAST_FM -> Res.string.lastfm_logged_in_as
+                                ScrobbleProvider.LISTEN_BRAINZ -> Res.string.listenbrainz_connected_as
+                                ScrobbleProvider.SONOSPHERE, ScrobbleProvider.TEAL -> Res.string.scrobble_connected_as
+                            },
+                            selectedScrobbleAccount.account,
+                        ),
                     description = stringResource(Res.string.scrobble_tap_to_disconnect),
                     valueLabel = stringResource(Res.string.logout),
                     confirmationMessage = stringResource(Res.string.account_logout_confirm),
-                ) { onDisconnectScrobble(ScrobbleProvider.LAST_FM) }
+                ) { onDisconnectScrobble(provider) }
             }
         }
-        group(
-            "lastFmScrobbling",
-            stringResource(Res.string.settings),
-            enabled = settings.lastFmEnabled && lastFmAccount != null,
-        ) {
+        group("scrobbleSettings", stringResource(Res.string.settings), enabled = selectedScrobbleReady) {
             switch(
-                id = "lastFmNowPlaying",
+                id = "scrobbleNowPlaying",
                 title = stringResource(Res.string.scrobble_now_playing),
-                description = stringResource(Res.string.lastfm_now_playing_description),
-                checked = settings.lastFmUseNowPlaying,
-                enabled = settings.lastFmEnabled && lastFmAccount != null,
-            ) { settings.lastFmUseNowPlaying = it }
+                description =
+                    stringResource(
+                        when (scrobbleProvider) {
+                            ScrobbleProvider.LAST_FM -> Res.string.lastfm_now_playing_description
+                            ScrobbleProvider.LISTEN_BRAINZ -> Res.string.listenbrainz_now_playing_description
+                            ScrobbleProvider.SONOSPHERE -> Res.string.sonosphere_now_playing_description
+                            ScrobbleProvider.TEAL -> Res.string.teal_now_playing_description
+                        },
+                    ),
+                checked = scrobbleProvider.scrobbleNowPlaying,
+                enabled = selectedScrobbleReady,
+            ) { scrobbleProvider.scrobbleNowPlaying = it }
         }
-        group(
-            "lastFmSensitivity",
-            stringResource(Res.string.advanced),
-            enabled =
-                settings.lastFmEnabled && lastFmAccount != null,
-        ) {
+        group("scrobbleTiming", stringResource(Res.string.advanced), enabled = scrobbleTimingEnabled) {
             slider(
                 id = "lastFmDelay",
                 title = stringResource(Res.string.scrobble_delay),
@@ -533,7 +681,7 @@ private fun buildIntegrationsRegistry(
                 value = settings.lastFmDelayPercent,
                 range = 0.1f..1f,
                 steps = 89,
-                enabled = settings.lastFmEnabled && lastFmAccount != null,
+                enabled = scrobbleTimingEnabled,
                 valueFormatter = {
                     stringResource(
                         Res.string.lastfm_scrobble_percentage,
@@ -550,7 +698,7 @@ private fun buildIntegrationsRegistry(
                 value = settings.lastFmMinDuration.toFloat(),
                 range = 10f..600f,
                 steps = 589,
-                enabled = settings.lastFmEnabled && lastFmAccount != null,
+                enabled = scrobbleTimingEnabled,
                 valueFormatter = { pluralStringResource(Res.plurals.seconds, it.toInt(), it.toInt()) },
             ) { settings.lastFmMinDuration = it.toInt() }
             slider(
@@ -561,60 +709,9 @@ private fun buildIntegrationsRegistry(
                 value = settings.lastFmMaxDelay.toFloat(),
                 range = 30f..600f,
                 steps = 569,
-                enabled = settings.lastFmEnabled && lastFmAccount != null,
+                enabled = scrobbleTimingEnabled,
                 valueFormatter = { pluralStringResource(Res.plurals.seconds, it.toInt(), it.toInt()) },
             ) { settings.lastFmMaxDelay = it.toInt() }
-        }
-    }
-
-    builder.page(
-        id = SettingsPageId.LISTEN_BRAINZ,
-        title = stringResource(Res.string.brand_listenbrainz),
-        subtitle =
-            settingsPageSubtitle(
-                stringResource(Res.string.settings_listenbrainz_overview),
-                integrationStatus(settings.listenBrainzEnabled, listenBrainzAccount?.account, requiresAccount = true),
-            ),
-        icon = MetrolistIcons.Outlined.MusicNote,
-        tone = SettingsTone.PURPLE,
-    ) {
-        group("listenBrainzMaster", "") {
-            mainSwitch(
-                id = "listenBrainzEnabled",
-                title = stringResource(Res.string.scrobble_enable),
-                checked = settings.listenBrainzEnabled,
-                description = stringResource(Res.string.listenbrainz_enable_description),
-            ) { settings.listenBrainzEnabled = it }
-        }
-        group("listenBrainzAccount", stringResource(Res.string.account), enabled = settings.listenBrainzEnabled) {
-            if (listenBrainzAccount == null) {
-                action(
-                    id = "listenBrainzLogin",
-                    title = stringResource(Res.string.listenbrainz_connect_token),
-                    description = stringResource(Res.string.listenbrainz_description),
-                ) { onOpenLogin(ScrobbleLoginProvider.LISTEN_BRAINZ) }
-            } else {
-                action(
-                    id = "listenBrainzLogout",
-                    title = stringResource(Res.string.listenbrainz_connected_as, listenBrainzAccount.account),
-                    description = stringResource(Res.string.scrobble_tap_to_disconnect),
-                    valueLabel = stringResource(Res.string.logout),
-                    confirmationMessage = stringResource(Res.string.account_logout_confirm),
-                ) { onDisconnectScrobble(ScrobbleProvider.LISTEN_BRAINZ) }
-            }
-        }
-        group(
-            "listenBrainzScrobbling",
-            stringResource(Res.string.settings),
-            enabled = settings.listenBrainzEnabled && listenBrainzAccount != null,
-        ) {
-            switch(
-                id = "listenBrainzNowPlaying",
-                title = stringResource(Res.string.scrobble_now_playing),
-                description = stringResource(Res.string.listenbrainz_now_playing_description),
-                checked = settings.listenBrainzUseNowPlaying,
-                enabled = settings.listenBrainzEnabled && listenBrainzAccount != null,
-            ) { settings.listenBrainzUseNowPlaying = it }
         }
     }
 
@@ -642,14 +739,35 @@ private fun buildIntegrationsRegistry(
                 ),
         )
     }
+    host.carLightsSettings?.let { carLightsGroups ->
+        builder.page(
+            SettingsPageId.CAR_LIGHTS,
+            stringResource(Res.string.car_lights_title),
+            stringResource(Res.string.settings_car_lights_overview),
+            MetrolistIcons.Outlined.DirectionsCar,
+            SettingsTone.ORANGE,
+            searchTerms =
+                listOf(
+                    stringResource(Res.string.car_lights_enable),
+                    stringResource(Res.string.car_lights_auto_connect),
+                    stringResource(Res.string.car_lights_search),
+                    stringResource(Res.string.car_lights_zone_central),
+                    stringResource(Res.string.car_lights_zone_doors),
+                    stringResource(Res.string.car_lights_zone_rear),
+                    stringResource(Res.string.car_lights_vivid),
+                ),
+        ) {
+            groups(carLightsGroups)
+        }
+    }
     builder.rootGroup(
         stringResource(Res.string.integrations),
         *listOfNotNull(
             SettingsPageId.DISCORD,
-            SettingsPageId.LAST_FM,
-            SettingsPageId.LISTEN_BRAINZ,
+            SettingsPageId.SCROBBLING,
             SettingsPageId.DEVICE_CONNECT.takeIf { host.deviceConnect != null },
             SettingsPageId.LISTEN_TOGETHER.takeIf { host.listenTogetherManager != null || host.onOpenListenTogether != null },
+            SettingsPageId.CAR_LIGHTS.takeIf { host.carLightsSettings != null },
         ).toTypedArray(),
     )
     return builder.build()
@@ -670,25 +788,24 @@ internal fun integrationStatus(
 
 internal fun buildMobileDiscordPlaybackUpdate(
     playback: IntegrationPlaybackState?,
-    foreground: Boolean,
     settings: Settings,
     unknownArtist: String,
     unknownAlbum: String,
     button1Default: String,
     button2Default: String,
     now: Long = MetrolistClock.nowMs(),
-    settingsVisible: Boolean = false,
 ): DiscordPlaybackUpdate =
     DiscordPlaybackUpdate(
-        keepConnected =
-            settings.enableDiscordIntegration && ((foreground && settingsVisible) || foreground || playback?.isPlaying == true),
+        keepConnected = settings.enableDiscordIntegration,
         songId = playback?.song?.id,
         activity =
-            if (settings.enableDiscordIntegration && playback?.isPlaying == true) {
+            if (settings.enableDiscordIntegration && playback != null) {
                 buildDiscordActivity(playback, settings, unknownArtist, unknownAlbum, button1Default, button2Default, now)
             } else {
                 null
             },
+        isPlaying = playback?.isPlaying == true,
+        isLoading = playback?.isLoading == true,
     )
 
 internal fun buildDiscordActivity(
@@ -703,7 +820,14 @@ internal fun buildDiscordActivity(
     val song = playback.song
     val artist = song.artists.joinToString { it.name }.ifBlank { unknownArtist }
     val duration = playback.durationMs.takeIf { it > 0 } ?: song.duration?.times(1000L).orEmptyDuration()
-    val timestamps = discordPlaybackTimestamps(now, playback.positionMs, duration, playback.playbackSpeed, playback.isPlaying)
+    val timestamps =
+        discordPlaybackTimestamps(
+            now,
+            playback.positionMs,
+            duration,
+            playback.playbackSpeed,
+            playback.isPlaying && !playback.isLoading,
+        )
     return DiscordActivityBuilder.build(
         song = song,
         artistName = artist,
@@ -722,6 +846,7 @@ internal fun buildDiscordActivity(
         activityName = settings.discordActivityName,
         stateTemplate = settings.discordStateTemplate,
         detailsTemplate = settings.discordDetailsTemplate,
+        albumTemplate = settings.discordAlbumTemplate,
         btn1Enabled = settings.discordButton1Enabled,
         btn1Label = resolveDiscordButtonLabel(settings.discordButton1Text, DiscordDefaults.BUTTON1_LABEL, button1Default),
         btn1Url = settings.discordButton1Url,
@@ -735,6 +860,66 @@ internal fun buildDiscordActivity(
 }
 
 private fun Long?.orEmptyDuration(): Long = this ?: 0
+
+/** Strings the Discord presence preview, editors and refresh action share. */
+private data class DiscordPresenceStrings(
+    val unknownArtist: String,
+    val unknownAlbum: String,
+    val button1Default: String,
+    val button2Default: String,
+    val refreshQueued: String,
+    val refreshRateLimited: String,
+    val refreshError: String,
+)
+
+@Composable
+private fun rememberDiscordPresenceStrings(): DiscordPresenceStrings =
+    DiscordPresenceStrings(
+        unknownArtist = stringResource(Res.string.unknown_artist),
+        unknownAlbum = stringResource(Res.string.discord_unknown_album),
+        button1Default = stringResource(Res.string.discord_button1_text_default),
+        button2Default = stringResource(Res.string.discord_button2_text_default),
+        refreshQueued = stringResource(Res.string.discord_refresh_queued),
+        refreshRateLimited = stringResource(Res.string.discord_refresh_rate_limited),
+        refreshError = stringResource(Res.string.discord_refresh_error),
+    )
+
+private fun refreshDiscordPresence(
+    host: SharedIntegrationsHost,
+    strings: DiscordPresenceStrings,
+): DiscordRpcManager.RefreshResult {
+    val playback = host.playback?.copy(positionMs = host.currentPositionMs())
+    val result =
+        if (playback == null) {
+            DiscordRpcManager.refreshPresence()
+        } else {
+            DiscordRpcManager.refreshPresence(
+                buildDiscordActivity(
+                    playback,
+                    Settings.shared,
+                    unknownArtist = strings.unknownArtist,
+                    unknownAlbum = strings.unknownAlbum,
+                    button1Default = strings.button1Default,
+                    button2Default = strings.button2Default,
+                ),
+                playback.song.id,
+                playback.isPlaying && !playback.isLoading,
+                isLoading = playback.isLoading,
+            )
+        }
+    host.onMessage(
+        when (result) {
+            DiscordRpcManager.RefreshResult.Queued -> strings.refreshQueued
+
+            DiscordRpcManager.RefreshResult.RateLimited -> strings.refreshRateLimited
+
+            DiscordRpcManager.RefreshResult.NotReady,
+            DiscordRpcManager.RefreshResult.Error,
+            -> strings.refreshError
+        },
+    )
+    return result
+}
 
 @Composable
 private fun DiscordErrorPanel(
@@ -781,109 +966,75 @@ private fun discordErrorMessage(type: String): String =
         },
     )
 
-@Composable
-private fun DiscordPresencePreview(
-    activity: DiscordActivity,
-    playback: IntegrationPlaybackState,
-    onOpenUrl: (String) -> Unit,
-    enabled: Boolean,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                AsyncImage(
-                    url = playback.artworkUrl ?: activity.largeImage,
-                    contentDescription = null,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.size(96.dp),
-                )
-                Icon(
-                    MetrolistIconsBrand.Discord,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .padding(5.dp),
-                )
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    activity.name.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                activity.details?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                Text(
-                    activity.state,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (playback.durationMs > 0) {
-                    Text(
-                        "${formatDuration(playback.positionMs)} /\u00a0${formatDuration(playback.durationMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        val configuredButtons =
-            listOfNotNull(
-                activity.button1Label?.let { label -> activity.button1Url?.let { label to it } },
-                activity.button2Label?.let { label -> activity.button2Url?.let { label to it } },
-            ).filter { (label, url) -> label.isNotEmpty() && url.isNotEmpty() }
-        val buttons = DiscordPresence.validatedButtons(configuredButtons)
-        buttons.forEach { (label, url) ->
-            Button(onClick = {
-                onOpenUrl(url)
-            }, enabled = enabled, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) { Text(label) }
-        }
-        if (buttons != configuredButtons) {
-            Text(stringResource(Res.string.discord_preview_buttons_adjusted), style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
+/**
+ * Signs in to [provider] with what the XMB's keyboard collected, as the stock dialog did: Last.fm
+ * with username and password, ListenBrainz with a user token (on the configured server),
+ * Sonosphere with a token, Teal.fm with a handle and an app password. Null on success, else the
+ * message to show.
+ */
 suspend fun xmbScrobbleSignIn(
-    lastFm: Boolean,
+    provider: ScrobbleProvider,
     username: String,
     credential: String,
     messages: XmbScrobbleMessages,
 ): String? =
-    if (lastFm) {
-        LastFM
-            .getMobileSession(GlobalYouTube.client, username.trim(), credential)
-            .fold(
-                { response ->
-                    val session = response.session ?: return messages.invalidLastFmSession
-                    ScrobbleSessions.connectLastFm(session.name, session.key)
+    when (provider) {
+        ScrobbleProvider.LAST_FM -> {
+            LastFM
+                .getMobileSession(GlobalYouTube.client, username.trim(), credential)
+                .fold(
+                    { response ->
+                        val session = response.session ?: return messages.invalidLastFmSession
+                        ScrobbleSessions.connectLastFm(session.name, session.key)
+                        null
+                    },
+                    {
+                        when (it.lastFmLoginFailure()) {
+                            LastFmLoginFailure.INVALID_CREDENTIALS -> messages.invalidLastFm
+                            LastFmLoginFailure.CONNECTION -> messages.connectionFailed
+                            LastFmLoginFailure.SERVICE -> messages.serviceError
+                        }
+                    },
+                )
+        }
+
+        ScrobbleProvider.LISTEN_BRAINZ -> {
+            val apiRoot = ListenBrainz.normalizeApiRoot(Settings.shared.listenBrainzApiUrl)
+            if (apiRoot == null) {
+                messages.listenBrainzFailed
+            } else {
+                ListenBrainz
+                    .validateToken(GlobalYouTube.client, credential.trim(), apiRoot)
+                    .fold({ user ->
+                        ScrobbleSessions.connectListenBrainz(user.username, credential.trim(), apiRoot)
+                        null
+                    }, { messages.listenBrainzFailed })
+            }
+        }
+
+        ScrobbleProvider.SONOSPHERE -> {
+            ListenBrainz
+                .validateToken(GlobalYouTube.client, credential.trim(), ListenBrainz.SONOSPHERE_API_ROOT)
+                .fold({ user ->
+                    ScrobbleSessions.connectSonosphere(user.username, credential.trim())
                     null
-                },
-                {
-                    when (it.lastFmLoginFailure()) {
-                        LastFmLoginFailure.INVALID_CREDENTIALS -> messages.invalidLastFm
-                        LastFmLoginFailure.CONNECTION -> messages.connectionFailed
-                        LastFmLoginFailure.SERVICE -> messages.serviceError
+                }, { messages.connectionFailed })
+        }
+
+        ScrobbleProvider.TEAL -> {
+            TealFm
+                .login(GlobalYouTube.client, username, credential.trim())
+                .fold({ session ->
+                    ScrobbleSessions.connectTeal(session, credential.trim())
+                    null
+                }, {
+                    if (it is ScrobbleApiException && it.disposition != ScrobbleFailureDisposition.RETRY) {
+                        messages.invalidTeal
+                    } else {
+                        messages.connectionFailed
                     }
-                },
-            )
-    } else {
-        ListenBrainz
-            .validateToken(GlobalYouTube.client, credential.trim())
-            .fold({ user ->
-                ScrobbleSessions.connectListenBrainz(user.username, credential.trim())
-                null
-            }, { messages.listenBrainzFailed })
+                })
+        }
     }
 
 /** The messages [xmbScrobbleSignIn] reports, as the stock dialog words them. */
@@ -893,4 +1044,5 @@ class XmbScrobbleMessages(
     val connectionFailed: String,
     val serviceError: String,
     val listenBrainzFailed: String,
+    val invalidTeal: String,
 )

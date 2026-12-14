@@ -40,9 +40,9 @@ import com.metrolist.shared.generated.resources.crash_title
 import com.metrolist.shared.generated.resources.crash_upload
 import com.metrolist.shared.generated.resources.crash_upload_disclosure
 import com.metrolist.shared.generated.resources.crash_upload_failed
-import com.metrolist.shared.generated.resources.crash_uploaded
 import com.metrolist.shared.generated.resources.crash_uploading
 import com.metrolist.shared.generated.resources.xmb_crash_open_paste
+import com.metrolist.shared.generated.resources.xmb_crash_uploaded
 import com.metrolist.shared.ui.utils.setText
 import com.metrolist.shared.xmb.screens.XmbFrameButton
 import com.metrolist.shared.xmb.screens.XmbNoticeScreen
@@ -102,7 +102,7 @@ class CrashActivity : ComponentActivity() {
                     CrashUploadState.Idle -> stringResource(Res.string.crash_upload_disclosure)
                     CrashUploadState.Uploading -> stringResource(Res.string.crash_uploading)
                     CrashUploadState.Failed -> stringResource(Res.string.crash_upload_failed)
-                    is CrashUploadState.Uploaded -> "${stringResource(Res.string.crash_uploaded)}\n$pasteIdLine\n${state.paste.url}"
+                    is CrashUploadState.Uploaded -> "${stringResource(Res.string.xmb_crash_uploaded)}\n$pasteIdLine\n${state.paste.url}"
                 }
             val buttons =
                 buildList {
@@ -203,9 +203,12 @@ class CrashActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val CRASH_PREVIEW_LINES = 6
-        const val MAX_LISTED_REPORTS = 6
+    companion object {
+        private const val CRASH_PREVIEW_LINES = 6
+        private const val MAX_LISTED_REPORTS = 6
+
+        /** Upstream's update notifications open the crash screen with this action; the XMB crash notice shows as usual. */
+        const val ACTION_UPDATES = "com.metrolist.music.crash.UPDATES"
     }
 }
 

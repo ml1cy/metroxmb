@@ -6,15 +6,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.WindowState
 import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.state.playback.ListenTogetherState
 import com.metrolist.desktop.state.playback.PlayerState
+import com.metrolist.desktop.window.DesktopApplicationScope
+import com.metrolist.desktop.window.IconResources
+import com.metrolist.desktop.window.runOnDesktopUiThread
 import com.metrolist.desktop.xmb.DesktopXmbLinks
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.logo
 import com.metrolist.shared.generated.resources.tray_by
 import com.metrolist.shared.generated.resources.tray_hide_window
 import com.metrolist.shared.generated.resources.tray_next_track
@@ -32,23 +34,32 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.utils.OsUtil
 import com.metrolist.shared.xmb.nav.XmbOpen
-import dev.nucleusframework.composenativetray.lib.mac.MacOSMenuBarThemeDetector
-import dev.nucleusframework.composenativetray.tray.api.Tray
+import dev.nucleusframework.window.tao.TaoWindow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import java.awt.Desktop
-import java.awt.EventQueue
 import java.awt.Frame
 import java.awt.Window
+import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
+import androidx.compose.ui.window.Tray as StockTray
+import dev.nucleusframework.tray.Tray as NativeTray
 
 object ComposeTrayManager {
+    init {
+        if (OsUtil.isMac) {
+            System.setProperty("apple.awt.enableTemplateImages", "true")
+        }
+    }
+
     private var windowState: WindowState? = null
     private var mainWindow: Window? = null
+    private var mainTaoWindow: TaoWindow? = null
     private var onQuit: (() -> Unit)? = null
     private var isWindowVisible = mutableStateOf(true)
     internal val windowVisible: Boolean get() = isWindowVisible.value
@@ -64,11 +75,13 @@ object ComposeTrayManager {
 
     fun initialize(
         mainWindowState: WindowState,
-        mainWindow: Window,
+        mainWindow: Window?,
+        mainTaoWindow: TaoWindow? = null,
         onQuit: () -> Unit,
     ) {
         windowState = mainWindowState
         this.mainWindow = mainWindow
+        this.mainTaoWindow = mainTaoWindow
         this.onQuit = onQuit
         trayDisposed = CompletableDeferred()
         trayEnabled.value = true
@@ -99,9 +112,18 @@ object ComposeTrayManager {
     }
 
     fun showWindow() {
-        EventQueue.invokeLater {
+        runOnDesktopUiThread {
+            val tao = mainTaoWindow
+            if (tao != null) {
+                windowState?.isMinimized = false
+                isWindowVisible.value = true
+                tao.setMinimized(false)
+                tao.show()
+                tao.focus()
+                return@runOnDesktopUiThread
+            }
             // Disposal can precede tray cleanup; a disposed Compose window cannot be shown again.
-            val window = mainWindow?.takeIf { it.isDisplayable } ?: return@invokeLater
+            val window = mainWindow?.takeIf { it.isDisplayable } ?: return@runOnDesktopUiThread
             windowState?.let { state ->
                 state.isMinimized = false
                 isWindowVisible.value = true
@@ -111,11 +133,12 @@ object ComposeTrayManager {
             }
             window.isVisible = true
             if (OsUtil.isMac) {
-                runCatching {
-                    if (Desktop.isDesktopSupported()) {
-                        Desktop.getDesktop().requestForeground(true)
+                val _ =
+                    runCatching {
+                        if (Desktop.isDesktopSupported()) {
+                            Desktop.getDesktop().requestForeground(true)
+                        }
                     }
-                }
             }
             window.toFront()
             window.requestFocus()
@@ -123,8 +146,14 @@ object ComposeTrayManager {
     }
 
     fun hideWindow() {
-        EventQueue.invokeLater {
-            val window = mainWindow?.takeIf { it.isDisplayable } ?: return@invokeLater
+        runOnDesktopUiThread {
+            val tao = mainTaoWindow
+            if (tao != null) {
+                isWindowVisible.value = false
+                tao.hide()
+                return@runOnDesktopUiThread
+            }
+            val window = mainWindow?.takeIf { it.isDisplayable } ?: return@runOnDesktopUiThread
             isWindowVisible.value = false
             window.isVisible = false
         }
@@ -135,35 +164,14 @@ object ComposeTrayManager {
     }
 
     @Composable
-    private fun rememberMacOsMenuBarIsDark(): Boolean {
-        var isDark by remember {
-            mutableStateOf(runCatching { MacOSMenuBarThemeDetector.isDark() }.getOrDefault(true))
-        }
-        DisposableEffect(Unit) {
-            val listener =
-                java.util.function.Consumer<Boolean> { dark ->
-                    isDark = dark
-                }
-            runCatching { MacOSMenuBarThemeDetector.registerListener(listener) }
-            onDispose {
-                runCatching { MacOSMenuBarThemeDetector.removeListener(listener) }
-            }
-        }
-        return isDark
-    }
-
-    @Composable
-    fun TrayIcon() {
+    fun DesktopApplicationScope.TrayIcon() {
         if (!trayEnabled.value) return
         val mediaControls by PlayerState.mediaControls.collectAsState()
         val isPlaying = PlayerState.isPlaying
         val currentTrack = PlayerState.currentTrack
         val isListenTogetherGuest = ListenTogetherState.isListenTogetherGuest()
 
-        val isMacDarkMenu = if (OsUtil.isMac) rememberMacOsMenuBarIsDark() else true
-
-        @Suppress("DEPRECATION")
-        val icon = painterResource(if (isMacDarkMenu) "logo.png" else "logo_dark.png")
+        val icon = painterResource(Res.drawable.logo)
 
         val strUnknownTitle = stringResource(Res.string.tray_unknown_title)
         val strUnknown = stringResource(Res.string.tray_unknown)
@@ -188,77 +196,151 @@ object ComposeTrayManager {
                 }
             } ?: "Metrolist"
 
-        Tray(
-            icon = icon,
-            tooltip = tooltip,
-            primaryAction = {
-                if (Settings.shared.desktopTrayToggleOnClick) {
-                    if (isWindowVisible.value) {
-                        hideWindow()
+        val currentArtistLabel =
+            currentTrack?.let { track ->
+                val artistStr = track.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: strUnknown
+                String.format(strTrayByTemplate, artistStr)
+            }
+        val currentArtistId = currentTrack?.artists?.firstOrNull { !it.id.isNullOrBlank() }?.id
+        val currentTitleLabel = currentTrack?.title?.takeIf { it.isNotBlank() } ?: strUnknownTitle
+        val playPauseLabel = if (isPlaying) strPause else strPlay
+        val windowToggleLabel = if (isWindowVisible.value) strHideWindow else strShowWindow
+        val onTrayAction: () -> Unit = {
+            if (Settings.shared.desktopTrayToggleOnClick) {
+                if (isWindowVisible.value) {
+                    hideWindow()
+                } else {
+                    showWindow()
+                }
+            }
+        }
+
+        if (OsUtil.isMac) {
+            awtApplicationScope?.apply {
+                StockTray(
+                    icon = icon,
+                    tooltip = tooltip,
+                    onAction = onTrayAction,
+                    menu = {
+                        currentTrack?.let {
+                            Item(
+                                text = currentTitleLabel,
+                                onClick = { showWindow() },
+                            )
+                            Item(
+                                text = currentArtistLabel ?: "",
+                                enabled = currentArtistId != null,
+                                onClick = {
+                                    currentArtistId?.let {
+                                        showWindow()
+                                        runOnDesktopUiThread { DesktopXmbLinks.openArtist(it) }
+                                    }
+                                },
+                            )
+                            Separator()
+                        }
+
+                        if (!isListenTogetherGuest) {
+                            Item(
+                                text = playPauseLabel,
+                                enabled = mediaControls.playPause,
+                                onClick = { PlayerState.togglePlay() },
+                            )
+
+                            if (currentTrack != null) {
+                                Item(
+                                    text = strNextTrack,
+                                    enabled = mediaControls.next,
+                                    onClick = { PlayerState.skipNext() },
+                                )
+
+                                Item(
+                                    text = strPreviousTrack,
+                                    enabled = mediaControls.previous,
+                                    onClick = { PlayerState.skipPrevious() },
+                                )
+                            }
+
+                            Separator()
+                        }
+
+                        Item(text = windowToggleLabel, onClick = { toggleWindow() })
+                        Separator()
+                        Item(
+                            text = strSettings,
+                            onClick = {
+                                DesktopXmbLinks.open(XmbOpen.settings())
+                                if (!isWindowVisible.value) {
+                                    showWindow()
+                                }
+                            },
+                        )
+                        Separator()
+                        Item(text = strQuitMetrolist, onClick = { onQuit?.invoke() })
+                    },
+                )
+            }
+        } else {
+            val iconPath =
+                remember {
+                    if (OsUtil.isWindows) {
+                        IconResources.toTempFile("logo.ico")
                     } else {
-                        showWindow()
+                        IconResources.toTempFile("logo.png", ".png")
                     }
                 }
-            },
-            menuContent = {
-                currentTrack?.let { track ->
-                    val titleLabel = track.title.takeIf { it.isNotBlank() } ?: strUnknownTitle
-                    val artistStr = track.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: strUnknown
-                    val artistLabel = String.format(strTrayByTemplate, artistStr)
-                    Item(label = titleLabel) { showWindow() }
-                    val artistId = track.artists.firstOrNull { !it.id.isNullOrBlank() }?.id
-                    Item(label = artistLabel, isEnabled = artistId != null) {
-                        artistId?.let {
+            // Composable overloads in Nucleus 3.0.4 query the native theme detector without a fallback.
+            @Suppress("DEPRECATION")
+            NativeTray(
+                iconPath = File(iconPath).toURI().toString(),
+                tooltip = tooltip,
+                primaryAction = onTrayAction,
+                menuContent = {
+                    currentTrack?.let {
+                        Item(label = currentTitleLabel) { showWindow() }
+                        Item(label = currentArtistLabel ?: "", isEnabled = currentArtistId != null) {
+                            currentArtistId?.let {
+                                showWindow()
+                                runOnDesktopUiThread { DesktopXmbLinks.openArtist(it) }
+                            }
+                        }
+                        Divider()
+                    }
+
+                    if (!isListenTogetherGuest) {
+                        Item(
+                            label = playPauseLabel,
+                            isEnabled = mediaControls.playPause,
+                        ) {
+                            PlayerState.togglePlay()
+                        }
+
+                        if (currentTrack != null) {
+                            Item(label = strNextTrack, isEnabled = mediaControls.next) {
+                                PlayerState.skipNext()
+                            }
+
+                            Item(label = strPreviousTrack, isEnabled = mediaControls.previous) {
+                                PlayerState.skipPrevious()
+                            }
+                        }
+
+                        Divider()
+                    }
+
+                    Item(label = windowToggleLabel) { toggleWindow() }
+                    Divider()
+                    Item(label = strSettings) {
+                        DesktopXmbLinks.open(XmbOpen.settings())
+                        if (!isWindowVisible.value) {
                             showWindow()
-                            EventQueue.invokeLater { DesktopXmbLinks.openArtist(it) }
                         }
                     }
                     Divider()
-                }
-
-                if (!isListenTogetherGuest) {
-                    Item(
-                        label = if (isPlaying) strPause else strPlay,
-                        isEnabled = mediaControls.playPause,
-                    ) {
-                        PlayerState.togglePlay()
-                    }
-
-                    if (currentTrack != null) {
-                        Item(label = strNextTrack, isEnabled = mediaControls.next) {
-                            PlayerState.skipNext()
-                        }
-
-                        Item(label = strPreviousTrack, isEnabled = mediaControls.previous) {
-                            PlayerState.skipPrevious()
-                        }
-                    }
-
-                    Divider()
-                }
-
-                Item(
-                    label = if (isWindowVisible.value) strHideWindow else strShowWindow,
-                ) {
-                    toggleWindow()
-                }
-
-                Divider()
-
-                Item(label = strSettings) {
-                    DesktopXmbLinks.open(XmbOpen.settings())
-                    if (!isWindowVisible.value) {
-                        showWindow()
-                    }
-                }
-
-                Divider()
-
-                Item(label = strQuitMetrolist) {
-                    onQuit?.invoke()
-                }
-            },
-        )
+                    Item(label = strQuitMetrolist) { onQuit?.invoke() }
+                },
+            )
+        }
         DisposableEffect(Unit) {
             onDispose { trayDisposed.complete(Unit) }
         }
@@ -270,6 +352,7 @@ object ComposeTrayManager {
         delay(50.milliseconds)
         windowState = null
         mainWindow = null
+        mainTaoWindow = null
         onQuit = null
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -84,6 +85,10 @@ import com.metrolist.shared.generated.resources.playlist
 import com.metrolist.shared.generated.resources.podcast
 import com.metrolist.shared.generated.resources.scrobble_connection_failed
 import com.metrolist.shared.generated.resources.sleep_timer
+import com.metrolist.shared.generated.resources.sonosphere_token
+import com.metrolist.shared.generated.resources.teal_app_password
+import com.metrolist.shared.generated.resources.teal_handle
+import com.metrolist.shared.generated.resources.teal_invalid_credentials
 import com.metrolist.shared.generated.resources.token_login_error_missing_auth_cookie
 import com.metrolist.shared.generated.resources.token_login_save_failed
 import com.metrolist.shared.generated.resources.token_login_saved
@@ -111,6 +116,7 @@ import com.metrolist.shared.generated.resources.xmb_value_on
 import com.metrolist.shared.generated.resources.yes
 import com.metrolist.shared.model.RepeatMode
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.scrobble.ScrobbleProvider
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import com.metrolist.shared.ui.playback.PlaybackUiState
@@ -229,6 +235,7 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 import kotlin.time.Clock
+import kotlin.time.TimeSource
 
 /** Local wall-clock time, which picks the month's color, the brightness and the clock text. */
 data class XmbTime(
@@ -340,12 +347,21 @@ fun XmbApp(
     // Live columns: settings pages from the registry, recent searches, the signed-in account.
     var settingsRevision by remember { mutableIntStateOf(0) }
     // A Last.fm (true) or ListenBrainz (false) sign-in to ask for on the keyboard.
-    var scrobbleSignIn by remember { mutableStateOf<Boolean?>(null) }
+    var scrobbleSignIn by remember { mutableStateOf<ScrobbleProvider?>(null) }
     // The registries are built by their own composable (XmbRegistries), which reruns only when a
     // setting changes: building every settings page on each key press made menus lag.
     var registry by remember { mutableStateOf<SettingsUiRegistry?>(null) }
-    services?.settings?.let { host ->
-        XmbRegistries(host, settingsRevision, onLogin = { lastFm -> scrobbleSignIn = lastFm }) { registry = it }
+    // Built after the first frames: the menu opens on Music, and the settings registries (hundreds
+    // of rows and strings) would otherwise hold up the XMB's first frame.
+    var registriesReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        repeat(REGISTRY_DELAY_FRAMES) { withFrameMillis {} }
+        registriesReady = true
+    }
+    if (registriesReady) {
+        services?.settings?.let { host ->
+            XmbRegistries(host, settingsRevision, onLogin = { provider -> scrobbleSignIn = provider }) { registry = it }
+        }
     }
     val systemPages = services?.settings?.system
     val drawnPages = systemPages?.drawn.orEmpty()
@@ -383,6 +399,9 @@ fun XmbApp(
     val scrobbleUsername = stringResource(Res.string.username)
     val scrobblePassword = stringResource(Res.string.password)
     val scrobbleToken = stringResource(Res.string.listenbrainz_user_token)
+    val sonosphereToken = stringResource(Res.string.sonosphere_token)
+    val tealHandle = stringResource(Res.string.teal_handle)
+    val tealPassword = stringResource(Res.string.teal_app_password)
     val tokenTitle = stringResource(Res.string.token_login_title)
     val tokenInvalid = stringResource(Res.string.token_login_error_missing_auth_cookie)
     val tokenSaved = stringResource(Res.string.token_login_saved)
@@ -396,6 +415,7 @@ fun XmbApp(
             connectionFailed = stringResource(Res.string.scrobble_connection_failed),
             serviceError = stringResource(Res.string.lastfm_service_error),
             listenBrainzFailed = stringResource(Res.string.listenbrainz_connect_failed),
+            invalidTeal = stringResource(Res.string.teal_invalid_credentials),
         )
     val queuePlaying = stringResource(Res.string.xmb_queue_playing)
     val sleepTitle = stringResource(Res.string.sleep_timer)
@@ -616,6 +636,17 @@ fun XmbApp(
     val keyboardShown by animateFloatAsState(if (keyboard != null) 1f else 0f, tween(XmbMotion.FADE_MS))
     val fullShown by animateFloatAsState(if (fullScreen != null) 1f else 0f, tween(VISUALIZER_FADE_MS))
     val visualizerShown by animateFloatAsState(if (visualizerMode != null) 1f else 0f, tween(VISUALIZER_FADE_MS))
+    // Valley and Gaia are opaque: once one is fully shown and any crossfade is over, the sky and
+    // wave beneath it aren't drawn at all (they cost as much as a visualizer).
+    val visualizerOpaque by remember { derivedStateOf { visualizerShown >= 1f && lastVisualizer != XmbVisualizerKind.WAVES } }
+    var backdropCovered by remember { mutableStateOf(false) }
+    LaunchedEffect(visualizerOpaque, lastVisualizer) {
+        backdropCovered = false
+        if (visualizerOpaque) {
+            delay(CYCLE_FADE_MS.toLong())
+            backdropCovered = true
+        }
+    }
     val videoShown by animateFloatAsState(if (fullScreen == XmbFullScreen.Video) 1f else 0f, tween(VISUALIZER_FADE_MS))
     val lyricsOn = fullScreen == XmbFullScreen.Lyrics || visualizerMode?.lyrics == true
     val lyricsShown by animateFloatAsState(if (lyricsOn) 1f else 0f, tween(VISUALIZER_FADE_MS))
@@ -678,9 +709,10 @@ fun XmbApp(
         toastUntil = seconds.floatValue + TOAST_SECONDS
     }
 
-    // Last.fm asks for the username, then the password; ListenBrainz for the user token.
+    // Last.fm asks for the username, then the password; Teal.fm for the handle, then an app
+    // password; ListenBrainz and Sonosphere for a token.
     LaunchedEffect(scrobbleSignIn) {
-        val lastFm = scrobbleSignIn ?: return@LaunchedEffect
+        val provider = scrobbleSignIn ?: return@LaunchedEffect
         scrobbleSignIn = null
 
         fun finish(
@@ -688,32 +720,37 @@ fun XmbApp(
             credential: String,
         ) {
             scope.launch {
-                val error = xmbScrobbleSignIn(lastFm, user, credential, scrobbleMessages)
+                val error = xmbScrobbleSignIn(provider, user, credential, scrobbleMessages)
                 showToast(error ?: scrobbleSignedIn)
                 settingsRevision++
             }
         }
-        if (lastFm) {
-            openKeyboard(
-                KeyboardSession(XmbKeyboard(title = scrobbleUsername, text = ""), forSearch = false) { user ->
-                    if (user.isNotBlank()) {
-                        openKeyboard(
-                            KeyboardSession(
-                                XmbKeyboard(title = scrobblePassword, text = "", secret = true),
-                                forSearch = false,
-                            ) { password ->
-                                if (password.isNotEmpty()) finish(user, password)
-                            },
-                        )
-                    }
-                },
-            )
-        } else {
-            openKeyboard(
-                KeyboardSession(XmbKeyboard(title = scrobbleToken, text = "", secret = true), forSearch = false) { token ->
-                    if (token.isNotBlank()) finish("", token)
-                },
-            )
+
+        fun askSecret(
+            title: String,
+            user: String,
+        ) = openKeyboard(
+            KeyboardSession(XmbKeyboard(title = title, text = "", secret = true), forSearch = false) { secret ->
+                if (secret.isNotBlank()) finish(user, secret)
+            },
+        )
+        when (provider) {
+            ScrobbleProvider.LAST_FM, ScrobbleProvider.TEAL -> {
+                val teal = provider == ScrobbleProvider.TEAL
+                openKeyboard(
+                    KeyboardSession(XmbKeyboard(title = if (teal) tealHandle else scrobbleUsername, text = ""), forSearch = false) { user ->
+                        if (user.isNotBlank()) askSecret(if (teal) tealPassword else scrobblePassword, user)
+                    },
+                )
+            }
+
+            ScrobbleProvider.LISTEN_BRAINZ -> {
+                askSecret(scrobbleToken, "")
+            }
+
+            ScrobbleProvider.SONOSPHERE -> {
+                askSecret(sonosphereToken, "")
+            }
         }
     }
 
@@ -1715,7 +1752,7 @@ fun XmbApp(
             val wallpaper by produceState<ImageBitmap?>(null, wallpaperPath, wallpapers) {
                 value = wallpaperPath?.let { path -> wallpapers?.load(path) }
             }
-            if (videoShown < 1f) {
+            if (videoShown < 1f && !backdropCovered) {
                 // One picture for both: opening Waves turns the home sky and wave into it.
                 XmbBackdrop(
                     colors = backgroundColors,
@@ -1974,10 +2011,14 @@ private fun rememberAnimationSeconds(
         visibility.collectLatest { shown ->
             if (!shown) return@collectLatest
             val origin = withFrameMillis { it } - (seconds.floatValue * 1000f).toLong()
+            val pacer = XmbFramePacer()
             while (true) {
                 withFrameMillis {
-                    // At 30 frames a second, every other display frame is skipped (nothing redraws).
-                    if (frameRate() < 60 && it - origin - (seconds.floatValue * 1000f).toLong() < HALF_RATE_MS) return@withFrameMillis
+                    // The clock moves at the chosen rate (30 or 60 a second) whatever the display's
+                    // refresh rate: on a 120 or 144 Hz screen the sky and visualizers would
+                    // otherwise redraw twice as often for the same motion. Skipped display frames
+                    // redraw nothing.
+                    if (!pacer.due(it, frameRate())) return@withFrameMillis
                     val next = (it - origin) / 1000f
                     // Wave speed (Theme Settings) scales the home wave's clock. A notice drawn over
                     // the menu with its own sky moves the wave while it's shown.
@@ -2025,8 +2066,8 @@ private const val FLING_SLOWDOWN_MS = 12L
 private const val CYCLE_MS = 45_000L
 private const val CYCLE_FADE_MS = 1500
 
-/** At 30 frames a second, the least time between two animation frames. */
-private const val HALF_RATE_MS = 30L
+/** How many frames the XMB draws before it builds the settings registries. */
+private const val REGISTRY_DELAY_FRAMES = 2
 
 /** How often the idle timer checks for the visualizer. */
 private const val IDLE_CHECK_MS = 1000L
@@ -2065,9 +2106,10 @@ private fun PlaybackUiState.withoutPosition(): PlaybackUiState = copy(positionMs
 private fun XmbRegistries(
     settings: XmbSettingsHost,
     revision: Int,
-    onLogin: (lastFm: Boolean) -> Unit,
+    onLogin: (ScrobbleProvider) -> Unit,
     publish: (SettingsUiRegistry?) -> Unit,
 ) {
+    val started = remember { TimeSource.Monotonic.markNow() }
     val settingsRegistry = rememberMetrolistSettingsRegistry(settings.host(), revision)
     val integrationsRegistry =
         settings.integrations?.let { integrations ->
@@ -2083,5 +2125,12 @@ private fun XmbRegistries(
                 settingsRegistry.rootGroups + integrationsRegistry.rootGroups,
             )
         }
-    SideEffect { publish(merged) }
+    val logged = remember { booleanArrayOf(false) }
+    SideEffect {
+        publish(merged)
+        if (!logged[0]) {
+            logged[0] = true
+            XmbLogBook.i("Startup", "Settings registries built in ${started.elapsedNow().inWholeMilliseconds} ms")
+        }
+    }
 }

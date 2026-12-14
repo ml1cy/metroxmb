@@ -5,6 +5,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import org.jetbrains.compose.resources.StringResource
 
 enum class PlaybackReadiness {
     IDLE,
@@ -40,11 +41,12 @@ interface ListenTogetherPlayback {
 
     fun playbackInstanceId(): Long? = null
 
+    /** Returns the track selected after filtering. Readiness is reported separately. */
     suspend fun playQueueFromRemote(
         songs: List<SongItem>,
         startIndex: Int = 0,
         title: String? = null,
-    )
+    ): String?
 
     fun setQueueTitleFromRemote(title: String?)
 
@@ -123,10 +125,10 @@ data class ListenTogetherServerMetadata(
 )
 
 data class ListenTogetherServer(
-    val name: String,
+    val name: String?,
     val url: String,
-    val location: String,
-    val operator: String,
+    val location: StringResource,
+    val operator: String?,
     val isCustom: Boolean = false,
 )
 

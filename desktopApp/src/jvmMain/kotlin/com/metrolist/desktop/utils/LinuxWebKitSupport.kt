@@ -33,6 +33,17 @@ internal fun isLinuxWebKitAvailable(
     loadLibrary: (String) -> Unit = { linuxWebKitLibraries.computeIfAbsent(it, NativeLibrary::getInstance) },
 ): Boolean {
     if (!osName.lowercase().contains("linux")) return true
+    // wry reparents WebKitGTK through X11 window handles, which are absent under native Wayland.
+    if (WaylandScale.isNativeWaylandActive()) return false
+    return isWebKitGtkLibraryAvailable(librarySearchPaths, ldconfigOutput, loadLibrary)
+}
+
+/** Whether WebKitGTK 4.1 loads, regardless of how a view would be embedded. */
+internal fun isWebKitGtkLibraryAvailable(
+    librarySearchPaths: List<File> = linuxWebKitLibrarySearchPaths(),
+    ldconfigOutput: () -> String? = { readLdconfigCache() },
+    loadLibrary: (String) -> Unit = { linuxWebKitLibraries.computeIfAbsent(it, NativeLibrary::getInstance) },
+): Boolean {
     val hasWebKit = librarySearchPaths.any { File(it, LINUX_WEBKIT_SONAME).isFile }
     val hasJavaScriptCore = librarySearchPaths.any { File(it, LINUX_JAVASCRIPTCORE_SONAME).isFile }
     if (!hasWebKit || !hasJavaScriptCore) {
@@ -114,17 +125,18 @@ internal fun readLdconfigCache(
         val output = StringBuilder()
         val reader =
             Thread {
-                runCatching {
-                    process.inputStream.bufferedReader().use { stream ->
-                        val buffer = CharArray(4096)
-                        while (true) {
-                            val count = stream.read(buffer)
-                            if (count < 0) break
-                            val remaining = 1024 * 1024 - output.length
-                            if (remaining > 0) output.appendRange(buffer, 0, minOf(count, remaining))
+                val _ =
+                    runCatching {
+                        process.inputStream.bufferedReader().use { stream ->
+                            val buffer = CharArray(4096)
+                            while (true) {
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                val remaining = 1024 * 1024 - output.length
+                                if (remaining > 0) output.appendRange(buffer, 0, minOf(count, remaining))
+                            }
                         }
                     }
-                }
             }.apply {
                 isDaemon = true
                 name = "WebKitLibraryProbe"

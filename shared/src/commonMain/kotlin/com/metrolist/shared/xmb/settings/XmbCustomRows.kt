@@ -109,15 +109,6 @@ internal fun xmbCustomRows(
             listOf(modelRow(item, settings.lyricsAiModel, allowBlank = false) { settings.lyricsAiModel = it })
         }
 
-        id == "detectorModel" -> {
-            listOf(
-                modelRow(item, settings.lyricsAiDetectorModel, allowBlank = true) {
-                    settings.lyricsAiDetectorModel =
-                        it
-                },
-            )
-        }
-
         id == "aiConnectionTest" -> {
             listOf(connectionTestRow(item, hooks))
         }
@@ -249,7 +240,6 @@ private fun aiProviderRow(item: SettingsItemRegistration): SettingsItemRegistrat
             if (selected.id != "OpenRouter") settings.lyricsOpenRouterOAuthSession = ""
             if (selected.endpoint.isNotBlank()) settings.lyricsAiBaseUrl = selected.endpoint
             settings.lyricsAiModel = selected.defaultModel
-            settings.lyricsAiDetectorModel = ""
             // Direct translators (no AI) translate literally, as the stock picker sets.
             if (selected.id == "DeepL (keyless)" || selected.id == "Google Translate") settings.lyricsAiTranslationMode = "Literal"
         },
@@ -353,7 +343,6 @@ private fun connectionTestRow(
                                     apiKey = apiKey,
                                     baseUrl = baseUrl,
                                     translationModel = settings.lyricsAiModel,
-                                    detectorModel = settings.lyricsAiDetectorModel,
                                     systemPrompt = settings.lyricsAiSystemPrompt,
                                     deepLApiKey = settings.lyricsDeepLApiKey,
                                     deepLFormality = settings.lyricsDeepLFormality,

@@ -6,8 +6,10 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.metrolist.desktop.utils.WaylandScale
 import com.metrolist.desktop.utils.desktopRestartCommand
 import com.metrolist.desktop.utils.prepareDesktopRelaunch
+import com.metrolist.desktop.utils.saveDesktopFile
 import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.crash.CrashReport
 import com.metrolist.shared.crash.FatalCrashHandler
@@ -24,10 +26,15 @@ import com.metrolist.shared.generated.resources.crash_menu_reload
 import com.metrolist.shared.generated.resources.crash_no_log
 import com.metrolist.shared.generated.resources.crash_restart
 import com.metrolist.shared.generated.resources.crash_share_logs
+import com.metrolist.shared.generated.resources.crash_share_title
 import com.metrolist.shared.generated.resources.crash_title
 import com.metrolist.shared.utils.XdgUtils
 import com.metrolist.shared.xmb.screens.XmbFrameButton
 import com.metrolist.shared.xmb.screens.XmbNoticeScreen
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
@@ -35,6 +42,7 @@ import org.jetbrains.compose.resources.stringResource
 import java.awt.BorderLayout
 import java.awt.EventQueue
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.awt.event.WindowAdapter
@@ -54,7 +62,9 @@ object DesktopCrashRecovery {
     const val ARGUMENT = "--crash-report"
     val store get() = FileCrashStore(File(XdgUtils.getXdgDataHome(), "metrolist/crashes"))
 
-    fun install() {
+    private val shareScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun install(onFailure: (Throwable) -> Unit) {
         val fallback =
             Thread.getDefaultUncaughtExceptionHandler() ?: Thread.UncaughtExceptionHandler { _, error ->
                 System.err.println(redactCrashReport(error.stackTraceToString()))
@@ -62,14 +72,8 @@ object DesktopCrashRecovery {
             }
         Thread.setDefaultUncaughtExceptionHandler(
             FatalCrashHandler(fallback) { thread, error ->
-                val report =
-                    CrashReport.create(
-                        BuildConfig.APP_VERSION,
-                        "${System.getProperty(
-                            "os.name",
-                        )} ${System.getProperty("os.version")} ${System.getProperty("os.arch")} / ${thread.name}",
-                        error,
-                    )
+                onFailure(error)
+                val report = createReport(thread, error)
                 handoffDesktopCrash(report, store, { prompt(report.text) }, ::desktopRestartCommand) { command ->
                     ProcessBuilder(command).prepareDesktopRelaunch().inheritIO().start()
                 }
@@ -78,12 +82,30 @@ object DesktopCrashRecovery {
         )
     }
 
+    fun saveRecoveredFailure(error: Throwable) {
+        runCatching { store.save(createReport(Thread.currentThread(), error), markPending = false) }
+            .onFailure {
+                System.err.println(redactCrashReport(error.stackTraceToString()))
+                System.err.println("[CrashRecovery] Could not save recovered failure: ${it.javaClass.simpleName}")
+            }
+    }
+
+    private fun createReport(
+        thread: Thread,
+        error: Throwable,
+    ): CrashReport =
+        CrashReport.create(
+            BuildConfig.APP_VERSION,
+            "${System.getProperty("os.name")} ${System.getProperty("os.version")} ${System.getProperty("os.arch")} / ${thread.name}",
+            error,
+        )
+
     private fun label(resource: StringResource) = runBlocking { getString(resource) }
 
     private fun prompt(report: String): DesktopCrashChoice =
         awaitDesktopCrashChoice(
-            isHeadless = GraphicsEnvironment.isHeadless(),
-            isDispatchThread = EventQueue.isDispatchThread(),
+            isHeadless = runCatching { GraphicsEnvironment.isHeadless() }.getOrDefault(true),
+            isDispatchThread = runCatching { EventQueue.isDispatchThread() }.getOrDefault(false),
             dispatch = EventQueue::invokeLater,
         ) { onVisible ->
             val reload = label(Res.string.crash_menu_reload)
@@ -152,6 +174,13 @@ object DesktopCrashRecovery {
     }
 
     fun share(report: String) {
+        if (WaylandScale.isNativeWaylandActive()) {
+            // Swing is headless under native Wayland, so save through the file portal.
+            shareScope.launch {
+                val _ = runCatching { saveDesktopFile(label(Res.string.crash_share_title), "metrolist-crash", "txt")?.writeText(report) }
+            }
+            return
+        }
         val chooser = JFileChooser().apply { selectedFile = File("metrolist-crash.txt") }
         if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile.writeText(report)
     }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -36,7 +37,7 @@ import com.metrolist.android.listentogether.AndroidListenTogetherManager
 import com.metrolist.android.locale.AppLocale
 import com.metrolist.android.playback.AndroidPlaybackController
 import com.metrolist.android.playback.LocalPlayerConnection
-import com.metrolist.android.playback.PlaybackSnackbarEvents
+import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.android.playback.resolveIncomingPlaybackSong
 import com.metrolist.android.playback.voiceSearchRequest
@@ -58,11 +59,14 @@ import com.metrolist.shared.auth.AuthManager
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.downloads
+import com.metrolist.shared.generated.resources.search
 import com.metrolist.shared.generated.resources.youtube_music
 import com.metrolist.shared.listentogether.parseListenTogetherInvitation
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.LocalPlayerSession
+import com.metrolist.shared.playback.PlaybackSnackbarEvents
 import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
@@ -74,6 +78,7 @@ import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.LocalDownloadedSongIds
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.player.shouldShowMusicVideoSurface
+import com.metrolist.shared.ui.settings.SettingsPageId
 import com.metrolist.shared.utils.BlockScreenshots
 import com.metrolist.shared.utils.extractListenTogetherRoomCode
 import com.metrolist.shared.utils.parseYouTubePodcastId
@@ -119,7 +124,7 @@ fun MetrolistApp(
     }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            runCatching { UploadNotificationState.refreshOnAppOpen(GlobalYouTubeRepository.instance) }
+            val _ = runCatching { UploadNotificationState.refreshOnAppOpen(GlobalYouTubeRepository.instance) }
         }
     }
     GlobalYouTube.applyContentRegion(
@@ -130,7 +135,7 @@ fun MetrolistApp(
     val playbackViewModel: PlaybackViewModel = koinViewModel()
     val libraryViewModel: LibraryViewModel = koinViewModel()
     LaunchedEffect(Settings.shared.dataSyncId, Settings.shared.accountEmail, Settings.shared.innerTubeAuthUser) {
-        libraryViewModel.refresh(force = false)
+        libraryViewModel.shared.refresh(force = false)
     }
     if (Settings.shared.blockScreenshots) BlockScreenshots()
 
@@ -347,7 +352,10 @@ sealed class IncomingDestination {
 
     object ListenTogetherRoom : IncomingDestination()
 
-    object Updates : IncomingDestination()
+    data class Updates(
+        val installError: String? = null,
+        val attemptToken: String? = null,
+    ) : IncomingDestination()
 
     object Settings : IncomingDestination()
 
@@ -356,6 +364,8 @@ sealed class IncomingDestination {
     object BackupRestore : IncomingDestination()
 
     object Recognition : IncomingDestination()
+
+    object LastFm : IncomingDestination()
 
     object Player : IncomingDestination()
 
@@ -430,17 +440,56 @@ fun Intent.toIncomingDestination(): IncomingDestination? {
     urls.firstNotNullOfOrNull(::incomingUrlDestination)?.let { return it }
 
     return when (action) {
-        MainActivity.ACTION_SEARCH -> IncomingDestination.Search(null)
-        MainActivity.ACTION_LIBRARY -> IncomingDestination.Library
-        MainActivity.ACTION_PLAYLIST_IMPORT -> IncomingDestination.PlaylistImport(getStringExtra(MainActivity.EXTRA_IMPORT_RESULT_MESSAGE))
-        MainActivity.ACTION_DOWNLOADS -> IncomingDestination.Downloads
-        MainActivity.ACTION_LISTEN_TOGETHER -> IncomingDestination.ListenTogetherRoom
-        MainActivity.ACTION_UPDATES -> IncomingDestination.Updates
-        MainActivity.ACTION_LOGIN -> IncomingDestination.Login
-        Intent.ACTION_APPLICATION_PREFERENCES -> IncomingDestination.Settings
-        MainActivity.ACTION_BACKUP_RESTORE -> IncomingDestination.BackupRestore
-        MainActivity.ACTION_RECOGNITION -> IncomingDestination.Recognition
-        else -> null
+        MainActivity.ACTION_SEARCH -> {
+            IncomingDestination.Search(null)
+        }
+
+        MainActivity.ACTION_LIBRARY -> {
+            IncomingDestination.Library
+        }
+
+        MainActivity.ACTION_PLAYLIST_IMPORT -> {
+            IncomingDestination.PlaylistImport(getStringExtra(MainActivity.EXTRA_IMPORT_RESULT_MESSAGE))
+        }
+
+        MainActivity.ACTION_DOWNLOADS -> {
+            IncomingDestination.Downloads
+        }
+
+        MainActivity.ACTION_LISTEN_TOGETHER -> {
+            IncomingDestination.ListenTogetherRoom
+        }
+
+        MainActivity.ACTION_UPDATES -> {
+            IncomingDestination.Updates(
+                installError = getStringExtra(MainActivity.EXTRA_UPDATE_INSTALL_ERROR),
+                attemptToken = getStringExtra(MainActivity.EXTRA_UPDATE_INSTALL_ATTEMPT),
+            )
+        }
+
+        MainActivity.ACTION_LOGIN -> {
+            IncomingDestination.Login
+        }
+
+        Intent.ACTION_APPLICATION_PREFERENCES -> {
+            IncomingDestination.Settings
+        }
+
+        MainActivity.ACTION_BACKUP_RESTORE -> {
+            IncomingDestination.BackupRestore
+        }
+
+        MainActivity.ACTION_RECOGNITION -> {
+            IncomingDestination.Recognition
+        }
+
+        MainActivity.ACTION_LASTFM -> {
+            IncomingDestination.LastFm
+        }
+
+        else -> {
+            null
+        }
     }
 }
 

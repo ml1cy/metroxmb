@@ -2,6 +2,7 @@ package com.metrolist.android.xmb
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ internal fun rememberAndroidXmbNotice(
     val logIn = stringResource(Res.string.action_login)
     val notNow = stringResource(Res.string.action_not_now)
     val pending = request
+    val sessionExpired by YouTubeSessionState.showExpiredSessionNotice.collectAsState()
     return when {
         pending != null -> {
             XmbNoticeRequest(
@@ -86,7 +88,7 @@ internal fun rememberAndroidXmbNotice(
             }
         }
 
-        YouTubeSessionState.showExpiredSessionNotice -> {
+        sessionExpired -> {
             XmbNoticeRequest(
                 XmbNotice(
                     id = "session_expired",

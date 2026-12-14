@@ -52,7 +52,7 @@ interface XmbAccount {
 class XmbSettingsHost(
     val host: () -> SharedSettingsHost,
     val system: XmbSystemPages? = null,
-    /** The integrations host (Discord, Last.fm, ListenBrainz, Device Connect), whose pages join the settings column. */
+    /** The integrations host (Discord, scrobbling, Device Connect, car lights), whose pages join the settings column. */
     val integrations: (@Composable () -> SharedIntegrationsHost)? = null,
 )
 
@@ -60,8 +60,8 @@ class XmbSettingsHost(
 val XMB_INTEGRATION_PAGES =
     setOf(
         SettingsPageId.DISCORD,
-        SettingsPageId.LAST_FM,
-        SettingsPageId.LISTEN_BRAINZ,
+        SettingsPageId.SCROBBLING,
+        SettingsPageId.CAR_LIGHTS,
         SettingsPageId.DEVICE_CONNECT,
         SettingsPageId.LISTEN_TOGETHER,
     )

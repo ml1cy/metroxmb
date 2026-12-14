@@ -14,6 +14,7 @@ import com.metrolist.shared.model.SongItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class DesktopListenTogetherPlayback : ListenTogetherPlayback {
@@ -28,9 +29,24 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
 
     init {
         AppState.scope.launch {
-            currentSong.collectLatest { song ->
-                if (song == null) readiness.value = PlaybackReadiness.IDLE
-            }
+            combine(currentSong, PlayerState.player.currentPlaybackResource) { song, resource -> song to resource }
+                .collectLatest { (song, resource) ->
+                    when {
+                        song == null -> {
+                            readiness.value = PlaybackReadiness.IDLE
+                        }
+
+                        // A track prepared before joining never passes through playQueueFromRemote.
+                        resource?.videoId == song.id && readiness.value == PlaybackReadiness.IDLE -> {
+                            readiness.value = PlaybackReadiness.READY
+                        }
+
+                        // A direct switch to another track leaves the old resource's READY behind.
+                        resource?.videoId != song.id && readiness.value == PlaybackReadiness.READY -> {
+                            readiness.value = PlaybackReadiness.IDLE
+                        }
+                    }
+                }
         }
         AppState.scope.launch {
             PlayerState.player.loadFailure.collectLatest { failure ->
@@ -53,8 +69,8 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
-    ) {
-        val song = songs.getOrNull(startIndex) ?: return
+    ): String? {
+        val song = songs.getOrNull(startIndex) ?: return null
         readiness.value = PlaybackReadiness.BUFFERING
         readiness.value =
             if (PlayerState.playTrackInternalSuspend(song, songs, startIndex = startIndex, startPaused = true)) {
@@ -65,7 +81,10 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
         if (readiness.value == PlaybackReadiness.READY) {
             PlayerState.setQueueTitleFromSync(title)
             DesktopDeviceConnect.manager.remote.localStateChanged(trackChanged = true)
+            return PlayerState.player.currentSong.value
+                ?.id
         }
+        return null
     }
 
     override fun setQueueTitleFromRemote(title: String?) = PlayerState.setQueueTitleFromSync(title)

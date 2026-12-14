@@ -4,14 +4,17 @@ import com.metrolist.shared.api.ScrobbleApiException
 import com.metrolist.shared.api.ScrobbleFailureDisposition
 import com.metrolist.shared.api.parseRetryAfter
 import com.metrolist.shared.api.scrobbleStatusDisposition
+import com.metrolist.shared.network.readTextLimited
+import com.metrolist.shared.settings.Settings
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -27,20 +30,36 @@ data class ListenBrainzUser(
 )
 
 object ListenBrainz {
-    private const val API_ROOT = "https://api.listenbrainz.org/1"
+    const val DEFAULT_API_ROOT = "https://api.listenbrainz.org/1"
+    const val SONOSPHERE_API_ROOT = "https://sonosphere.fm/1"
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Returns the API root for [input], [DEFAULT_API_ROOT] when blank, or null when it is not an http(s) URL. */
+    fun normalizeApiRoot(input: String): String? {
+        val trimmed = input.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return DEFAULT_API_ROOT
+        val url = runCatching { Url(trimmed) }.getOrNull() ?: return null
+        if (url.protocol != URLProtocol.HTTPS && url.protocol != URLProtocol.HTTP) return null
+        if (url.host.isBlank() || !trimmed.startsWith("${url.protocol.name}://", ignoreCase = true)) return null
+        return trimmed
+    }
+
+    private fun apiRoot(): String = normalizeApiRoot(Settings.shared.listenBrainzApiUrl) ?: DEFAULT_API_ROOT
 
     suspend fun validateToken(
         httpClient: HttpClient,
         token: String,
+        apiRoot: String = apiRoot(),
     ): Result<ListenBrainzUser> =
         catchingApi {
             check(token.isNotBlank()) { "ListenBrainz token is empty" }
             val response =
-                httpClient.get("$API_ROOT/validate-token") {
-                    header(HttpHeaders.Authorization, "Token $token")
-                }
-            val body = parseResponse(response.status.value, response.bodyAsText())
+                httpClient
+                    .prepareGet("$apiRoot/validate-token") {
+                        header(HttpHeaders.Authorization, "Token $token")
+                    }.readTextLimited(MAX_RESPONSE_BYTES)
+            val body = parseResponse(response.status.value, response.body)
             check(body["valid"]?.jsonPrimitive?.content == "true") { "ListenBrainz token is invalid" }
             val username = body["user_name"]?.jsonPrimitive?.content.orEmpty()
             check(username.isNotBlank()) { "ListenBrainz response is missing the username" }
@@ -54,7 +73,8 @@ object ListenBrainz {
         track: String,
         album: String? = null,
         duration: Long? = null,
-    ): Result<Unit> = submit(httpClient, token, "playing_now", artist, track, null, album, duration)
+        apiRoot: String = apiRoot(),
+    ): Result<Unit> = submit(httpClient, token, "playing_now", artist, track, null, album, duration, apiRoot)
 
     suspend fun scrobble(
         httpClient: HttpClient,
@@ -64,7 +84,8 @@ object ListenBrainz {
         timestamp: Long,
         album: String? = null,
         duration: Long? = null,
-    ): Result<Unit> = submit(httpClient, token, "single", artist, track, timestamp, album, duration)
+        apiRoot: String = apiRoot(),
+    ): Result<Unit> = submit(httpClient, token, "single", artist, track, timestamp, album, duration, apiRoot)
 
     private suspend fun submit(
         httpClient: HttpClient,
@@ -75,6 +96,7 @@ object ListenBrainz {
         timestamp: Long?,
         album: String?,
         duration: Long?,
+        apiRoot: String,
     ): Result<Unit> =
         catchingApi {
             check(token.isNotBlank()) { "ListenBrainz token is empty" }
@@ -99,17 +121,18 @@ object ListenBrainz {
                     put("track_metadata", metadata)
                 }
             val response =
-                httpClient.post("$API_ROOT/submit-listens") {
-                    header(HttpHeaders.Authorization, "Token $token")
-                    header(HttpHeaders.ContentType, ContentType.Application.Json)
-                    setBody(
-                        buildJsonObject {
-                            put("listen_type", listenType)
-                            put("payload", buildJsonArray { add(listen) })
-                        }.toString(),
-                    )
-                }
-            val body = parseResponse(response.status.value, response.bodyAsText(), response.headers[HttpHeaders.RetryAfter])
+                httpClient
+                    .preparePost("$apiRoot/submit-listens") {
+                        header(HttpHeaders.Authorization, "Token $token")
+                        header(HttpHeaders.ContentType, ContentType.Application.Json)
+                        setBody(
+                            buildJsonObject {
+                                put("listen_type", listenType)
+                                put("payload", buildJsonArray { add(listen) })
+                            }.toString(),
+                        )
+                    }.readTextLimited(MAX_RESPONSE_BYTES)
+            val body = parseResponse(response.status.value, response.body, response.headers[HttpHeaders.RetryAfter])
             if (body["status"]?.jsonPrimitive?.content != "ok") {
                 throw ScrobbleApiException("ListenBrainz rejected the listen", ScrobbleFailureDisposition.PERMANENT)
             }
@@ -117,9 +140,9 @@ object ListenBrainz {
 
     private fun parseResponse(
         statusCode: Int,
-        body: String,
+        body: String?,
         retryAfter: String? = null,
-    ) = runCatching { json.parseToJsonElement(body).jsonObject }
+    ) = runCatching { json.parseToJsonElement(checkNotNull(body)).jsonObject }
         .getOrElse {
             throw ScrobbleApiException(
                 "ListenBrainz returned an invalid response (HTTP $statusCode)",

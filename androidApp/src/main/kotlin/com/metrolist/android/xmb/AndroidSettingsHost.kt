@@ -115,7 +115,7 @@ import com.metrolist.shared.settings.Settings as SharedPreferences
  * in the XMB takes effect as it did there.
  */
 @Composable
-internal fun rememberAndroidSettingsHost(onSpotifySignIn: () -> Unit = {}): SharedSettingsHost {
+internal fun rememberAndroidSettingsHost(): SharedSettingsHost {
     val pageViewModels = rememberViewModelStoreProvider()
     var currentPage by remember { mutableStateOf<SettingsPageId?>(null) }
     val formatFileSize = rememberFileSizeFormatter()
@@ -262,7 +262,6 @@ internal fun rememberAndroidSettingsHost(onSpotifySignIn: () -> Unit = {}): Shar
         platform = SettingsPlatform.ANDROID,
         onClose = {},
         rememberMetroEqProfilePicker = { onPicked -> rememberMetroEqProfilePicker(onPicked) },
-        onSpotifySignIn = onSpotifySignIn,
         homeSections = settingsHomeSections(homeState),
         onHomeSectionVisibilityChanged = SharedPreferences.shared::toggleHomeSectionVisibility,
         storageSummary =
@@ -379,6 +378,14 @@ internal fun rememberAndroidSettingsHost(onSpotifySignIn: () -> Unit = {}): Shar
                         requireDownloadNotifications { SharedPreferences.shared.autoDownloadOnLike = true }
                     } else {
                         SharedPreferences.shared.autoDownloadOnLike = false
+                    }
+                }
+
+                SettingsChangeEffect.AUTO_DOWNLOAD_SAVED_COLLECTIONS -> {
+                    if (value == true) {
+                        requireDownloadNotifications { SharedPreferences.shared.autoDownloadSavedCollections = true }
+                    } else {
+                        SharedPreferences.shared.autoDownloadSavedCollections = false
                     }
                 }
 

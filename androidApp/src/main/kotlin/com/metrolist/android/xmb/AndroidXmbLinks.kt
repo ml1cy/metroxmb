@@ -74,7 +74,7 @@ internal suspend fun xmbOpenFor(destination: IncomingDestination): XmbOpen? =
             XmbOpen(XmbCategoryId.FRIENDS)
         }
 
-        IncomingDestination.Settings, IncomingDestination.Updates -> {
+        IncomingDestination.Settings, is IncomingDestination.Updates -> {
             XmbOpen.settings()
         }
 

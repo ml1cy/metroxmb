@@ -43,7 +43,7 @@ fun XmbAppMessages(
     LaunchedEffect(snackbars) {
         YouTubeSyncState.failures.map { it.values.firstOrNull() }.distinctUntilChanged().collectLatest { current ->
             val failure = current ?: return@collectLatest
-            if (YouTubeSessionState.showExpiredSessionNotice) return@collectLatest
+            if (YouTubeSessionState.showExpiredSessionNotice.value) return@collectLatest
             val result =
                 snackbars.showSnackbar(
                     message = getString(Res.string.youtube_sync_failed),

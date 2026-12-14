@@ -73,6 +73,7 @@ import com.metrolist.shared.model.canSwitchToMusicVideo
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.model.previewThumbnailUrl
+import com.metrolist.shared.model.withDownloadsPlayable
 import com.metrolist.shared.playback.MusicQueue
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import com.metrolist.shared.playback.PlaybackCrossfadeState
@@ -85,10 +86,12 @@ import com.metrolist.shared.playback.PlaybackRecoveryPolicy
 import com.metrolist.shared.playback.QueuePlaybackRequest
 import com.metrolist.shared.playback.SleepTimerController
 import com.metrolist.shared.playback.findPlaybackHttpStatusCode
+import com.metrolist.shared.playback.isAutoMixQueueSource
 import com.metrolist.shared.playback.isRecommendationGeneratedQueueSource
 import com.metrolist.shared.playback.isRecommendedQueueSource
 import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.scrobble.ScrobbleSessions
+import com.metrolist.shared.settings.AutomotiveSongPlaybackMode
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.MusicVideoQuality
 import com.metrolist.shared.settings.Settings
@@ -128,13 +131,13 @@ import java.io.IOException
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.minutes
 import com.metrolist.shared.generated.resources.Res as SharedRes
 import com.metrolist.shared.generated.resources.shuffle as sharedShuffle
 import com.metrolist.shared.generated.resources.start_radio as sharedStartRadio
 
-internal const val NEXT_TRACK_PRELOAD_DELAY_MS = 5_000L
-internal const val NEXT_TRACK_PRELOAD_SETTLE_DELAY_MS = 500L
+internal const val NEXT_TRACK_PRELOAD_DELAY_MS = 1_500L
+internal const val NEXT_TRACK_PRELOAD_SETTLE_DELAY_MS = 250L
 internal const val CROSSFADE_UPDATE_INTERVAL_MS = 16L
 
 internal typealias AndroidCrossfadeState = PlaybackCrossfadeState<SongItem>
@@ -153,7 +156,7 @@ internal suspend fun releaseIdleTokenProvider(
             .distinctUntilChanged()
             .collectLatest { active ->
                 if (!active) {
-                    delay(60.seconds)
+                    delay(6.minutes)
                     tokenProvider.close()
                 }
             }
@@ -290,6 +293,31 @@ internal fun nextQueuedIndex(
             ?: repeatedQueueIndex(repeatMode, currentIndex, queueSize - 1, hasMore)
     }
 
+internal fun upcomingPreCacheSongs(
+    queue: List<SongItem>,
+    currentIndex: Int,
+    repeatMode: Int,
+    hasMore: Boolean,
+    maxCount: Int,
+): List<SongItem> {
+    if (maxCount <= 0 || queue.isEmpty() || currentIndex !in queue.indices || repeatMode == Player.REPEAT_MODE_ONE) {
+        return emptyList()
+    }
+    val currentId = queue[currentIndex].id
+    val seenIds = mutableSetOf(currentId)
+    return buildList(maxCount) {
+        var cursor = currentIndex
+        repeat(maxCount) {
+            val nextIndex = nextQueuedIndex(queue.size, cursor, repeatMode, hasMore) ?: return@buildList
+            val song = queue[nextIndex]
+            cursor = nextIndex
+            if (!song.isLocal && !song.id.startsWith("local_") && !song.isUnavailable && seenIds.add(song.id)) {
+                add(song)
+            }
+        }
+    }
+}
+
 internal suspend fun <T> cachedAudioResource(
     wantVideo: Boolean,
     videoResolutionFailed: Boolean = false,
@@ -306,6 +334,14 @@ internal fun shouldRequestQueueVideo(
     if (!videoPlaybackEnabled || isLocal) return false
     return isVideoModeActive ?: (isVideoSong && !isPodcast)
 }
+
+// With music videos turned off, a requested video plays its own audio; only Song mode trades it for the album track.
+internal fun canSwapToAudioCounterpart(
+    videoPlaybackEnabled: Boolean,
+    networkConnected: Boolean,
+    remotePlaybackActive: Boolean = false,
+    guestPlaybackLocked: Boolean = false,
+): Boolean = videoPlaybackEnabled && networkConnected && !remotePlaybackActive && !guestPlaybackLocked
 
 internal fun isQueuePlaybackModeCurrent(
     song: SongItem,
@@ -325,7 +361,8 @@ internal fun isQueuePlaybackModeCurrent(
 internal fun shouldResolveMusicTrackCounterpart(
     sourceIsVideoSong: Boolean,
     wantVideo: Boolean,
-): Boolean = sourceIsVideoSong && !wantVideo
+    videoPlaybackEnabled: Boolean,
+): Boolean = sourceIsVideoSong && !wantVideo && videoPlaybackEnabled
 
 internal enum class CastQueueReplacementResult {
     REMOTE,
@@ -491,6 +528,7 @@ private fun MediaItem.automotivePlaybackRequestGeneration(): Long? =
 internal data class AutomotiveSongResolution(
     val songs: List<SongItem>,
     val startIndex: Int,
+    val retainsRequestedStartPosition: Boolean = true,
 )
 
 internal fun resolveAutomotiveSongRequest(
@@ -519,6 +557,7 @@ internal sealed interface AutomotiveMediaItemsApplication {
         val replacesQueue: Boolean,
         val shuffleModeEnabled: Boolean?,
         val playlistPage: PlaylistPage?,
+        val songPlaybackMode: AutomotiveSongPlaybackMode? = null,
     ) : AutomotiveMediaItemsApplication
 }
 
@@ -529,9 +568,10 @@ class AutomotivePlaybackRequestGate internal constructor(
         queueTitle: String?,
         shuffleModeEnabled: Boolean?,
         playlistPage: PlaylistPage?,
+        songPlaybackMode: AutomotiveSongPlaybackMode?,
         replacement: () -> Unit,
     ) -> Unit =
-        { _, _, _, _, _, replacement -> replacement() },
+        { _, _, _, _, _, _, replacement -> replacement() },
 ) {
     private data class PendingApplication(
         val generation: Long,
@@ -543,6 +583,7 @@ class AutomotivePlaybackRequestGate internal constructor(
         val replacesQueue: Boolean,
         val shuffleModeEnabled: Boolean?,
         val playlistPage: PlaylistPage?,
+        val songPlaybackMode: AutomotiveSongPlaybackMode? = null,
     )
 
     private var generation = 0L
@@ -572,6 +613,7 @@ class AutomotivePlaybackRequestGate internal constructor(
         replacesQueue: Boolean = true,
         shuffleModeEnabled: Boolean? = null,
         playlistPage: PlaylistPage? = null,
+        songPlaybackMode: AutomotiveSongPlaybackMode? = null,
         canApply: Boolean = true,
     ): MediaSession.MediaItemsWithStartPosition {
         if (!canApply || requestGeneration != generation || mediaItems.isEmpty()) throw CancellationException()
@@ -588,6 +630,7 @@ class AutomotivePlaybackRequestGate internal constructor(
                 replacesQueue = replacesQueue,
                 shuffleModeEnabled = shuffleModeEnabled,
                 playlistPage = playlistPage,
+                songPlaybackMode = songPlaybackMode,
             )
         return MediaSession.MediaItemsWithStartPosition(resolvedItems, startIndex, startPositionMs)
     }
@@ -624,6 +667,7 @@ class AutomotivePlaybackRequestGate internal constructor(
             pending.replacesQueue,
             pending.shuffleModeEnabled,
             pending.playlistPage,
+            pending.songPlaybackMode,
         )
     }
 
@@ -633,7 +677,15 @@ class AutomotivePlaybackRequestGate internal constructor(
         startIndex: Int,
         replacement: () -> Unit,
     ) {
-        queueReplacement(songs, startIndex, application.queueTitle, application.shuffleModeEnabled, application.playlistPage, replacement)
+        queueReplacement(
+            songs,
+            startIndex,
+            application.queueTitle,
+            application.shuffleModeEnabled,
+            application.playlistPage,
+            application.songPlaybackMode,
+            replacement,
+        )
     }
 }
 
@@ -766,4 +818,15 @@ internal fun automotivePlayerCommands(): Player.Commands =
 internal fun generatedQueueIndicesToRemoveForRepeat(
     queue: List<SongItem>,
     currentIndex: Int,
-): List<Int> = queue.indices.filter { it != currentIndex && queue[it].queueSourceTitle.isRecommendationGeneratedQueueSource() }
+    preserveAutoMix: Boolean = false,
+): List<Int> =
+    queue.indices.filter {
+        it != currentIndex && queue[it].queueSourceTitle.isRecommendationGeneratedQueueSource() &&
+            !(preserveAutoMix && queue[it].queueSourceTitle.isAutoMixQueueSource())
+    }
+
+internal fun downloadedAlbumQueueSongs(
+    songs: List<SongItem>,
+    downloadedSongIds: Set<String>,
+    remotePlayback: Boolean,
+): List<SongItem> = if (remotePlayback) songs else songs.withDownloadsPlayable(downloadedSongIds)

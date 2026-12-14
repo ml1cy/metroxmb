@@ -223,6 +223,7 @@ private fun desktopXmbNotice(): XmbNoticeRequest? {
     var webViewFailureShown by remember { mutableStateOf<Throwable?>(null) }
     val errorTitle2 = stringResource(Res.string.error_title)
     val unknownError = stringResource(Res.string.error_unknown)
+    val sessionExpired by YouTubeSessionState.showExpiredSessionNotice.collectAsState()
     return when {
         webViewFailure != null && webViewFailureShown !== webViewFailure -> {
             val failure = webViewFailure
@@ -279,7 +280,7 @@ private fun desktopXmbNotice(): XmbNoticeRequest? {
             }
         }
 
-        YouTubeSessionState.showExpiredSessionNotice -> {
+        sessionExpired -> {
             XmbNoticeRequest(
                 XmbNotice(
                     id = "session_expired",

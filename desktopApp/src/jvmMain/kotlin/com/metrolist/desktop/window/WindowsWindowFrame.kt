@@ -69,6 +69,7 @@ import androidx.compose.ui.zIndex
 import com.metrolist.desktop.state.app.UiState
 import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.desktop.utils.AppLogger
+import com.metrolist.desktop.utils.TaskbarProgressManager
 import com.metrolist.desktop.window.jna.ComposeWindowProcedure
 import com.metrolist.desktop.window.jna.User32Extend
 import com.metrolist.desktop.window.jna.structure.WinUserConst.HTCLIENT
@@ -85,10 +86,8 @@ import com.metrolist.shared.generated.resources.window_maximize
 import com.metrolist.shared.generated.resources.window_restore
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.User32
-import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinUser
-import dev.nucleusframework.launcher.windows.StockIcon
 import dev.nucleusframework.launcher.windows.TaskbarIconSource
 import dev.nucleusframework.launcher.windows.ThumbnailToolbarButton
 import dev.nucleusframework.launcher.windows.WindowsThumbnailToolbar
@@ -401,7 +400,7 @@ fun FrameWindowScope.WindowsWindowFrame(
     val procedure =
         remember(window, shared) {
             val hitTest = { x: Float, y: Float ->
-                captionHitTest.hitTest(x, y, PlayerState.isExpanded, layoutHitTestOwner::hitTest)
+                captionHitTest.hitTest(x, y, PlayerState.isExpanded, layoutHitTestOwner::overlayHitTest, layoutHitTestOwner::hitTest)
             }
             val onInsets = { insets: WindowInsets -> paddingInset.insets = insets }
             if (shared != null) {
@@ -447,13 +446,15 @@ fun FrameWindowScope.WindowsWindowFrame(
                 update = { buttons -> nativeCall("Update") { WindowsThumbnailToolbar.updateButtons(hwnd, buttons) } },
                 unregister = {
                     nativeCall("Unregister") { WindowsThumbnailToolbar.unregister(hwnd) }
-                    Unit
                 },
             )
         }
 
     LaunchedEffect(procedure.taskbarGeneration) {
-        if (procedure.taskbarGeneration > 0) taskbar.taskbarCreated()
+        if (procedure.taskbarGeneration > 0) {
+            taskbar.taskbarCreated()
+            TaskbarProgressManager.refresh()
+        }
     }
 
     // TaskbarButtonCreated can arrive before the procedure is installed; register anyway once the window has settled.
@@ -983,10 +984,6 @@ fun FrameWindowScope.WindowsMiniPlayerWindowFrame(
     }
 
     val paddingInset = remember { MutableWindowInsets() }
-    val maxButtonRect = remember { mutableStateOf(Rect.Zero) }
-    val minButtonRect = remember { mutableStateOf(Rect.Zero) }
-    val closeButtonRect = remember { mutableStateOf(Rect.Zero) }
-    val captionBarRect = remember { mutableStateOf(Rect.Zero) }
     val layoutHitTestOwner = rememberLayoutHitTestOwner()
     val contentPaddingInset = remember { MutableWindowInsets() }
 

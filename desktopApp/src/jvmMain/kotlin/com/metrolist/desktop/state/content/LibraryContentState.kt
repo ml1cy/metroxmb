@@ -9,6 +9,8 @@ import com.metrolist.desktop.storage.DownloadState
 import com.metrolist.shared.auth.YouTubeSyncState
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.PlaylistEntity
+import com.metrolist.shared.db.preserveKnownPlaylistEditability
+import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.UserPlaylist
@@ -25,6 +27,7 @@ import com.metrolist.shared.youtube.logging.YtLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -66,8 +69,16 @@ object LibraryContentState {
             AppState.scope,
             database,
             DownloadManager.downloadStates.map { states -> states.filterValues { it == DownloadState.DOWNLOADED }.keys },
+            downloadedSongDates =
+                combine(DownloadManager.downloadedFiles, DownloadManager.downloadStates) { files, states ->
+                    files.filter { states[it.songId] == DownloadState.DOWNLOADED }.associate { it.songId to it.downloadDate }
+                },
         )
     var librarySections by mutableStateOf<Map<String, List<YTItem>>>(emptyMap())
+        private set
+    var libraryAlbums by mutableStateOf<List<AlbumItem>>(emptyList())
+        private set
+    var downloadedSongs by mutableStateOf<List<SongItem>>(emptyList())
         private set
     var userPlaylists by mutableStateOf<List<UserPlaylist>>(emptyList())
         private set
@@ -78,7 +89,9 @@ object LibraryContentState {
     var contentMatchedSongs by mutableStateOf<List<SongItem>>(emptyList())
         private set
     private var unfilteredLibraryItems: List<YTItem> = emptyList()
+    private var unfilteredLibraryAlbums: List<AlbumItem> = emptyList()
     private val playlistSources = UserPlaylistSourceCache()
+    private val playlistRenameRequests = PlaylistRenameRequests()
     private var playlistObservationJob: Job? = null
     private var playlistRefreshJob: Job? = null
     private var playlistRefreshGeneration = 0L
@@ -88,7 +101,9 @@ object LibraryContentState {
         AppState.scope.launch {
             libraryViewModel.uiState.collect { state ->
                 unfilteredLibraryItems = state.items
-                librarySections = mapOf("Library" to BlockedContent.filterItems(unfilteredLibraryItems))
+                unfilteredLibraryAlbums = state.albums
+                downloadedSongs = state.downloadedSongs
+                applyBlockedContentFilter()
                 isLibraryLoading = state.isLoading || state.isRefreshing
                 libraryError = state.error
             }
@@ -175,35 +190,36 @@ object LibraryContentState {
     ) {
         AppState.scope.launch {
             val result =
-                withContext(Dispatchers.IO) {
-                    renameStoredPlaylist(database, GlobalYouTubeRepository.instance, playlist.id, name)
+                playlistRenameRequests.save(playlist.id) {
+                    withContext(Dispatchers.IO) {
+                        renameStoredPlaylist(database, GlobalYouTubeRepository.instance, playlist.id, name)
+                    }
                 }
-            if (result.isSuccess) fetchLibraryData(force = true)
             onResult(result)
+            if (result.isSuccess) fetchLibraryData(force = true)
         }
     }
 
     fun deletePlaylist(
         playlist: PlaylistItem,
         onResult: (Result<Unit>) -> Unit,
-    ) {
-        AppState.scope.launch {
-            val result =
-                withContext(Dispatchers.IO) {
-                    deleteStoredPlaylist(database, GlobalYouTubeRepository.instance, playlist.id)
-                }
-            if (result.isSuccess) {
-                libraryViewModel.onPlaylistDeleted(playlist.id)
-                val normalizedId = playlist.id.removePrefix("VL")
-                userPlaylists = userPlaylists.filterNot { it.id.removePrefix("VL") == normalizedId }
-                fetchLibraryData(force = true)
+    ) = AppState.scope.launch {
+        val result =
+            withContext(Dispatchers.IO) {
+                deleteStoredPlaylist(database, GlobalYouTubeRepository.instance, playlist.id)
             }
-            onResult(result)
+        if (result.isSuccess) {
+            libraryViewModel.onPlaylistDeleted(playlist.id)
+            val normalizedId = playlist.id.removePrefix("VL")
+            userPlaylists = userPlaylists.filterNot { it.id.removePrefix("VL") == normalizedId }
+            fetchLibraryData(force = true)
         }
+        onResult(result)
     }
 
     private fun applyBlockedContentFilter() {
         librarySections = mapOf("Library" to BlockedContent.filterItems(unfilteredLibraryItems))
+        libraryAlbums = BlockedContent.filterItems(unfilteredLibraryAlbums).filterIsInstance<AlbumItem>()
     }
 
     private fun refreshUserPlaylists() {
@@ -221,7 +237,9 @@ object LibraryContentState {
                                 return@launch
                             }
                             YouTubeSyncState.succeeded("playlists")
-                            result.items.filterIsInstance<PlaylistItem>()
+                            database
+                                .preserveKnownPlaylistEditability(result.items, result.unresolvedPlaylistEditabilityIds)
+                                .filterIsInstance<PlaylistItem>()
                         } else {
                             emptyList()
                         }

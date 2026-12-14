@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import coil3.imageLoader
+import com.metrolist.android.backup.AutomaticBackupWorker
 import com.metrolist.android.backup.BackupRestoreManager
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.MusicService
@@ -23,6 +24,7 @@ import com.metrolist.android.recognition.MusicRecognitionService
 import com.metrolist.android.ui.player.CanvasCache
 import com.metrolist.shared.api.artwork.AnimatedArtworkService
 import com.metrolist.shared.api.musicvideo.MusicVideoResolver
+import com.metrolist.shared.backup.AutoBackupFrequency
 import com.metrolist.shared.backup.defaultBackupFilename
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
@@ -262,6 +264,15 @@ internal fun rememberAndroidXmbBackup(database: MusicDatabase): XmbBackup {
             override fun restore(done: (Boolean?) -> Unit) {
                 pending = done
                 restore.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+            }
+
+            override fun automaticBackupChanged() {
+                val settings = Settings.shared
+                AutomaticBackupWorker.schedule(
+                    context.applicationContext,
+                    settings.autoBackupEnabled,
+                    AutoBackupFrequency.fromSetting(settings.autoBackupFrequency),
+                )
             }
         }
     }

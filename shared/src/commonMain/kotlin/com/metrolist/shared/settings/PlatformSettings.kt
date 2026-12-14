@@ -5,11 +5,14 @@
 
 package com.metrolist.shared.settings
 
+import com.metrolist.shared.constants.DownloadQueueJsonKey
 import com.russhwolf.settings.Settings as KmpSettings
 
 internal expect fun defaultKmpSettings(): KmpSettings
 
 internal expect fun defaultMinimizeToTrayOnClose(): Boolean
+
+internal expect fun isDesktopMac(): Boolean
 
 internal val largeSettingKeys =
     setOf(
@@ -19,6 +22,7 @@ internal val largeSettingKeys =
         "persistentPlaybackPosition",
         "playbackClientHealthJson",
         "likedSongsJson",
+        DownloadQueueJsonKey,
     )
 
 internal interface FlushableSettings {

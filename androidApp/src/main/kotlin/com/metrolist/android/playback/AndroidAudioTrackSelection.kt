@@ -5,6 +5,7 @@ import com.metrolist.shared.api.musicvideo.MusicTrackResult
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
+import com.metrolist.shared.model.playlistOccurrenceIdentity
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -111,6 +112,9 @@ internal fun mergeSelectedQueueSong(
         queueSourceTitle = currentQueueSong.queueSourceTitle,
         customTitle = customTitle,
         customArtist = customArtist,
+    ).copy(
+        originalQueueItemId = sourceSongAtSelection.originalQueueItemId ?: sourceSongAtSelection.id,
+        playlistOccurrenceId = sourceSongAtSelection.playlistOccurrenceIdentity(),
     )
 }
 
@@ -156,7 +160,9 @@ internal suspend fun resolveAndroidAudioTrackSelection(
     resolveMusicTrack: suspend (SongItem) -> MusicTrackResult,
 ): AndroidAudioTrackSelection {
     val sourceSelection = AndroidAudioTrackSelection(sourceSong, positionMs.coerceAtLeast(0L), cachedAudio)
-    if (wantVideo || !allowCounterpartLookup || !sourceSong.canSwitchToAudioTrack) {
+    if (wantVideo || !allowCounterpartLookup || !sourceSong.canSwitchToAudioTrack ||
+        cachedAudio?.videoId == sourceSong.id
+    ) {
         return sourceSelection
     }
 

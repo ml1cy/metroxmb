@@ -3,10 +3,11 @@
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -22,13 +23,11 @@ import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTes
 import java.io.File
 import java.io.OutputStream
 import java.net.URI
-import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.Properties
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -58,6 +57,9 @@ val jdkVendor =
     }
 
 val ffmpegVersion = "8.1.2-1.5.14"
+val cachedFfmpegJar = providers.environmentVariable("METROLIST_FFMPEG_JAR").orNull?.let(::File)
+val isCi = providers.environmentVariable("CI").orNull == "true"
+val useBytedecoFfmpeg = cachedFfmpegJar == null && !isCi
 val javacppPlatform =
     System.getProperty("org.bytedeco.javacpp.platform") ?: run {
         val osName = System.getProperty("os.name").lowercase()
@@ -76,13 +78,15 @@ val javacppPlatform =
 val ffmpegNativeSource = configurations.create("ffmpegNativeSource") { isTransitive = false }
 // Bytedeco publishes no windows-arm64 natives; build its JNI libraries from the platform-neutral preset classes instead.
 val windowsArm64FfmpegClasspath =
-    if (javacppPlatform == "windows-arm64") {
+    if (useBytedecoFfmpeg && javacppPlatform == "windows-arm64") {
         configurations.create("windowsArm64FfmpegClasspath") { isTransitive = false }.also {
             dependencies.add(it.name, "org.bytedeco:ffmpeg:$ffmpegVersion")
             dependencies.add(it.name, "org.bytedeco:javacpp:${ffmpegVersion.substringAfter('-')}")
         }
     } else {
-        dependencies.add(ffmpegNativeSource.name, "org.bytedeco:ffmpeg:$ffmpegVersion:$javacppPlatform")
+        if (useBytedecoFfmpeg) {
+            dependencies.add(ffmpegNativeSource.name, "org.bytedeco:ffmpeg:$ffmpegVersion:$javacppPlatform")
+        }
         null
     }
 val ffmpegNativeSourceJar = ffmpegNativeSource.elements.map { it.single().asFile }
@@ -92,6 +96,7 @@ interface ArchiveOps {
     val archiveOperations: ArchiveOperations
 }
 val archiveOps = objects.newInstance<ArchiveOps>().archiveOperations
+
 val windowsArm64FfmpegNatives =
     windowsArm64FfmpegClasspath?.incoming?.files?.let { classpath ->
         val java =
@@ -138,12 +143,32 @@ val desktopFfmpegNatives =
     tasks.register<Jar>("desktopFfmpegNatives") {
         // JavaCPP caches natives by JAR name; keep old cached audio libraries out of the new extraction directory.
         val audioSuffix = if (javacppPlatform.startsWith("linux-")) "-system-audio" else ""
-        archiveFileName.set("ffmpeg-$ffmpegVersion-$javacppPlatform$audioSuffix.jar")
+        check(cachedFfmpegJar != null || !isCi) {
+            "CI desktop jobs must run the .github/actions/desktop-ffmpeg action before Gradle to set METROLIST_FFMPEG_JAR"
+        }
+        if (cachedFfmpegJar != null) {
+            check(cachedFfmpegJar.isFile) { "METROLIST_FFMPEG_JAR does not point to a file: $cachedFfmpegJar" }
+        }
+        val cacheSuffix =
+            cachedFfmpegJar
+                ?.nameWithoutExtension
+                ?.substringAfter("ffmpeg-$ffmpegVersion-$javacppPlatform-")
+                ?.let {
+                    "-minimal-$it"
+                }.orEmpty()
+        archiveFileName.set("ffmpeg-$ffmpegVersion-$javacppPlatform$cacheSuffix$audioSuffix.jar")
         destinationDirectory.set(layout.buildDirectory.dir("platform-libs"))
         isPreserveFileTimestamps = false
         isReproducibleFileOrder = true
         manifest.attributes["Multi-Release"] = "true"
-        if (windowsArm64FfmpegNatives != null) {
+        if (cachedFfmpegJar != null) {
+            from(archiveOps.zipTree(cachedFfmpegJar)) {
+                exclude("META-INF/MANIFEST.MF")
+                if (javacppPlatform.startsWith("linux-")) {
+                    exclude("**/libasound.so*", "**/libpulse*.so*", "**/libjack*.so*", "**/libpipewire-*.so*", "**/libspa-*.so*")
+                }
+            }
+        } else if (windowsArm64FfmpegNatives != null) {
             from(windowsArm64FfmpegNatives)
         } else {
             from(ffmpegNativeSourceJar.map(archiveOps::zipTree)) {
@@ -163,6 +188,12 @@ dependencies.add(icu4jSource.name, "com.ibm.icu:icu4j:79.1")
 val icu4jSourceJar = icu4jSource.elements.map { it.single().asFile }
 val desktopIcu4j =
     tasks.register<Jar>("desktopIcu4j") {
+        // DecimalFormatSymbols reads curr/ during NumberFormat initialization inside RelativeDateTimeFormatter.
+        val excludedDataDirs = listOf("brkitr", "coll", "lang", "rbnf", "region", "translit", "unit", "zone")
+        val excludedDataFiles =
+            listOf("unames.icu", "zoneinfo64.res", "metaZones.res", "uts46.nrm", "confusables*.cfu", "*.spp", "nfkc*.nrm")
+        inputs.property("excludedDataDirs", excludedDataDirs)
+        inputs.property("excludedDataFiles", excludedDataFiles)
         archiveFileName.set("icu4j-79.1-relative-dates.jar")
         destinationDirectory.set(layout.buildDirectory.dir("platform-libs"))
         isPreserveFileTimestamps = false
@@ -170,85 +201,10 @@ val desktopIcu4j =
         from(icu4jSourceJar.map(archiveOps::zipTree)) {
             exclude("META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA")
             val data = "com/ibm/icu/impl/data/icudata"
-            listOf("brkitr", "coll", "lang", "rbnf", "region", "translit", "unit", "zone").forEach { exclude("$data/$it/**") }
-            listOf("unames.icu", "zoneinfo64.res", "uts46.nrm", "confusables*.cfu", "*.spp", "nfkc*.nrm").forEach { exclude("$data/$it") }
+            excludedDataDirs.forEach { exclude("$data/$it/**") }
+            excludedDataFiles.forEach { exclude("$data/$it") }
         }
     }
-
-abstract class StripKuromojiDictionaryTask : DefaultTask() {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val sourceJar: RegularFileProperty
-
-    @get:OutputFile
-    abstract val outputJar: RegularFileProperty
-
-    @TaskAction
-    fun stripDictionary() {
-        val output = outputJar.get().asFile
-        output.parentFile.mkdirs()
-        ZipFile(sourceJar.get().asFile).use { source ->
-            ZipOutputStream(output.outputStream().buffered()).use { destination ->
-                source
-                    .entries()
-                    .asSequence()
-                    .filter { it.name.endsWith(".class") || it.name in ATTRIBUTION_FILES }
-                    .sortedBy { it.name }
-                    .forEach { entry ->
-                        destination.putNextEntry(ZipEntry(entry.name).apply { time = 0L })
-                        source.getInputStream(entry).use { it.copyTo(destination) }
-                        destination.closeEntry()
-                    }
-            }
-        }
-    }
-
-    private companion object {
-        val ATTRIBUTION_FILES = setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/CONTRIBUTORS.md")
-    }
-}
-
-abstract class VerifyKuromojiPackagingTask : DefaultTask() {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val engineJar: RegularFileProperty
-
-    @TaskAction
-    fun verifyPackaging() {
-        val jar = engineJar.get().asFile
-        ZipFile(jar).use { packaged ->
-            check(packaged.entries().asSequence().all { it.name.endsWith(".class") || it.name.startsWith("META-INF/") })
-            check(packaged.entries().asSequence().none { it.name.endsWith(".bin") })
-            check(listOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/CONTRIBUTORS.md").all { packaged.getEntry(it) != null })
-        }
-        check(jar.length() < 1024 * 1024) { "Code-only Kuromoji artifact is unexpectedly large: ${jar.length()} bytes" }
-        logger.lifecycle("Kuromoji code-only artifact: ${jar.length()} bytes (dictionary payload excluded)")
-    }
-}
-
-val kuromojiIpadicArtifact =
-    configurations.create("kuromojiIpadicArtifact") {
-        isCanBeConsumed = false
-        isCanBeResolved = true
-        isTransitive = false
-    }
-dependencies.add(kuromojiIpadicArtifact.name, libs.kuromoji.ipadic.get())
-val kuromojiCodeOnlyJar = layout.buildDirectory.file("generated/romanizer/kuromoji-ipadic-code-0.9.0.jar")
-val stripKuromojiDictionary =
-    tasks.register<StripKuromojiDictionaryTask>("stripKuromojiIpadicDictionary") {
-        sourceJar.set(layout.file(kuromojiIpadicArtifact.elements.map { it.single().asFile }))
-        outputJar.set(kuromojiCodeOnlyJar)
-    }
-val kuromojiCodeOnlyDependency = files(kuromojiCodeOnlyJar).builtBy(stripKuromojiDictionary)
-val verifyKuromojiPackaging =
-    tasks.register<VerifyKuromojiPackagingTask>("verifyKuromojiPackaging") {
-        dependsOn(stripKuromojiDictionary)
-        engineJar.set(kuromojiCodeOnlyJar)
-    }
-
-tasks.named("check") {
-    dependsOn(verifyKuromojiPackaging)
-}
 
 abstract class GenerateRoomMigrationTestSchemas : DefaultTask() {
     @get:InputDirectory
@@ -324,13 +280,22 @@ tasks.matching { it.name == "lintAnalyzeAndroidHostTest" || it.name == "generate
 
 val appVersion = providers.gradleProperty("appVersion").get()
 val innerTubeXVersion = providers.gradleProperty("innerTubeXVersion").get()
+val bundledLanguageParser =
+    DocumentBuilderFactory
+        .newInstance()
+        .apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        .newDocumentBuilder()
 val bundledLanguageTags =
     file("src/commonMain/composeResources")
         .listFiles()
         .orEmpty()
         .asSequence()
         .filter { it.isDirectory && it.name.startsWith("values-") && it.name != "values-xml" }
-        .map { directory ->
+        .filter { directory ->
+            val catalog = File(directory, "strings.xml").takeIf(File::isFile) ?: return@filter false
+            val root = bundledLanguageParser.parse(catalog).documentElement
+            root.getElementsByTagName("string").length > 0 || root.getElementsByTagName("plurals").length > 0
+        }.map { directory ->
             val qualifier = directory.name.removePrefix("values-")
             val languageTag =
                 if (qualifier.startsWith("b+")) {
@@ -348,10 +313,11 @@ kotlin {
     android {
         namespace = "com.metrolist.shared"
         compileSdk {
-            version = release(37) { minorApiLevel = 1 }
+            version = release(37) { minorApiLevel = 2 }
         }
         minSdk = 24
         androidResources.enable = true
+        lint { ignoreTestSources = true }
         withHostTest {}
         withDeviceTestBuilder {
             sourceSetTreeName = "test"
@@ -378,6 +344,7 @@ kotlin {
         }
         getByName("commonMain") {
             dependencies {
+                implementation("com.github.nyxiereal.glyphmind:glyphmind:0.2.0")
                 api("com.github.MetrolistGroup.innertubex:innertubex:$innerTubeXVersion")
                 api(libs.runtime)
                 api(libs.foundation)
@@ -399,6 +366,7 @@ kotlin {
                 implementation(libs.ktor.serialization.json)
 
                 implementation(libs.kotlinx.serialization.json)
+                implementation(libs.kaml)
                 implementation(libs.kotlinx.coroutines.core)
                 implementation(libs.kotlinx.datetime)
 
@@ -440,7 +408,7 @@ kotlin {
         getByName("androidHostTest") {
             dependsOn(jvmSharedTest)
             dependencies {
-                implementation("org.robolectric:robolectric:4.17")
+                implementation(libs.robolectric)
             }
         }
         getByName("androidDeviceTest") {
@@ -453,6 +421,7 @@ kotlin {
                 dependsOn(getByName("commonMain"))
                 dependencies {
                     implementation(project(":listenTogetherProto"))
+                    compileOnly(libs.sentry)
                     implementation(libs.ktor.client.logging)
                     implementation(libs.ktor.client.cio)
                     implementation(libs.okhttp)
@@ -461,6 +430,12 @@ kotlin {
         getByName("androidMain") {
             dependsOn(jvmSharedMain)
             dependencies {
+                api(libs.androidx.compose.animation)
+                api(libs.androidx.compose.foundation)
+                api(libs.androidx.compose.material.ripple)
+                api(libs.androidx.compose.material3)
+                api(libs.androidx.compose.runtime)
+                api(libs.androidx.compose.ui)
                 implementation(libs.multiplatform.settings.coroutines)
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.browser)
@@ -471,16 +446,19 @@ kotlin {
                 implementation(libs.ktor.server.websockets)
                 implementation(libs.timber)
 
-                implementation(libs.kuromoji.core)
-                implementation(kuromojiCodeOnlyDependency)
-
                 implementation(libs.media3.exoplayer)
                 implementation(libs.media3.common)
                 implementation(libs.media3.datasource)
             }
         }
+        // Desktop and iOS both render through Skia.
+        val skikoMain =
+            create("skikoMain") {
+                dependsOn(getByName("commonMain"))
+            }
         getByName("desktopMain") {
             dependsOn(jvmSharedMain)
+            dependsOn(skikoMain)
             dependencies {
                 implementation(libs.compose.desktop)
                 implementation(files(desktopIcu4j))
@@ -494,8 +472,6 @@ kotlin {
                 implementation(libs.jmdns)
                 api("org.bytedeco:ffmpeg:$ffmpegVersion")
                 implementation(files(desktopFfmpegNatives))
-                implementation(libs.kuromoji.core)
-                implementation(kuromojiCodeOnlyDependency)
             }
         }
         getByName("desktopTest") {
@@ -504,7 +480,6 @@ kotlin {
                 implementation(libs.coil.network.okhttp)
                 implementation(libs.junit4)
                 implementation(libs.ktor.client.cio)
-                runtimeOnly(libs.kuromoji.ipadic)
             }
         }
     }
@@ -527,6 +502,12 @@ tasks.named<Test>("desktopTest") {
     filter { reflectionFreeTestSuites.forEach(::excludeTestsMatching) }
     systemProperty("metrolist.test.withoutReflection", "true")
     systemProperty("io.ktor.development", "true")
+    // Track opt-in flags so cached test environments cannot silently enable or skip LAN tests.
+    listOf("METROLIST_MEASURE_DISCOVERY", "METROLIST_TEST_IPV6_DISCOVERY").forEach { flag ->
+        val value = providers.environmentVariable(flag).orElse("0")
+        inputs.property(flag, value)
+        environment(flag, value.get())
+    }
     environment(
         "XDG_DATA_HOME",
         layout.buildDirectory
@@ -590,9 +571,11 @@ val generateBuildConfig =
                 .orElse(providers.provider { "" })
                 .get()
                 .trim()
+        val isIzzyTask = gradle.startParameter.taskNames.any { it.contains("Izzy", ignoreCase = true) }
         val isReleaseTask =
             gradle.startParameter.taskNames.any { name ->
-                name.contains("Release", ignoreCase = true) ||
+                name.contains("Izzy", ignoreCase = true) ||
+                    name.contains("Release", ignoreCase = true) ||
                     name.contains("Benchmark", ignoreCase = true) ||
                     (name.contains("package", ignoreCase = true) && !name.contains("Debug", ignoreCase = true)) ||
                     name.contains("Distributable", ignoreCase = true)
@@ -647,8 +630,9 @@ val generateBuildConfig =
         }
         inputs.property("lastFmKey", lastFmKey)
         inputs.property("lastFmSecret", lastFmSecret)
-        inputs.property("lyprioBaseUrl", lyprioBaseUrl)
-        inputs.property("lyprioHmacKey", lyprioHmacKey)
+        // shortcut: BuildConfig is per invocation, so an Izzy build leaves Lyprio out of every APK it assembles; build Izzy alone.
+        inputs.property("lyprioBaseUrl", if (isIzzyTask) "" else lyprioBaseUrl)
+        inputs.property("lyprioHmacKey", if (isIzzyTask) "" else lyprioHmacKey)
         val sourceRevision =
             providers
                 .gradleProperty("metrolist.sourceRevision")
@@ -1025,10 +1009,12 @@ val desktopClasses = layout.buildDirectory.dir("classes/kotlin/desktop/main")
 
 tasks.register("verifyDesktopJarIntegrity") {
     group = "verification"
-    description = "Verifies every compiled shared class and JAR entry used by the desktop runtime."
+    description = "Verifies shared desktop classes, license resources and the absence of retired romanization assets."
     dependsOn(desktopJar)
     inputs.file(desktopJar.flatMap { it.archiveFile })
     inputs.dir(desktopClasses)
+    val licenseDirectory = layout.projectDirectory.dir("src/commonMain/composeResources/files/licenses/glyphmind").asFile
+    inputs.dir(licenseDirectory)
 
     doLast {
         val jarFile = inputs.files.files.single { it.isFile && it.extension == "jar" }
@@ -1046,6 +1032,21 @@ tasks.register("verifyDesktopJarIntegrity") {
         ZipFile(jarFile).use { archive ->
             val entries = archive.entries().asSequence().toList()
             val entryNames = entries.mapTo(mutableSetOf()) { it.name }
+            check(entryNames.none { it == "romanization/mandarin.bin" || it.startsWith("com/atilika/kuromoji/") }) {
+                "Shared desktop JAR contains retired romanization assets"
+            }
+            val notice = licenseDirectory.resolve("NOTICE.md").readText()
+            val referencedLicenses = Regex("`(licenses/[^`]+)`").findAll(notice).map { it.groupValues[1] }.toList() + "LICENSE"
+            check(referencedLicenses.all { licenseDirectory.resolve(it).isFile }) { "Glyphmind NOTICE references missing license files" }
+            val resourcePrefix = "composeResources/com.metrolist.shared.generated.resources/files/licenses/glyphmind/"
+            val missingLicenses =
+                licenseDirectory
+                    .walkTopDown()
+                    .filter { it.isFile }
+                    .map { it.relativeTo(licenseDirectory).invariantSeparatorsPath }
+                    .filter { "$resourcePrefix$it" !in entryNames }
+                    .toList()
+            check(missingLicenses.isEmpty()) { "Shared desktop JAR is missing glyphmind license resources: $missingLicenses" }
             val missingClasses = compiledClasses - entryNames
             if (missingClasses.isNotEmpty()) {
                 throw GradleException(
