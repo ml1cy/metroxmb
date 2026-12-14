@@ -52,6 +52,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          # The build requires Java 25.0.5.1 or newer (CVE-2026-114938); the runner's cached JDK can be older.
+          check-latest: true
 
       - name: Install Android SDK platforms, build tools, NDK and CMake
         run: |
@@ -158,7 +160,7 @@ jobs:
   windows:
     name: Windows x64 portable ZIP and installer
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
 
     steps:
       - name: Check out the repository with submodules
@@ -171,6 +173,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          # The build requires Java 25.0.5.1 or newer (CVE-2026-114938); the runner's cached JDK can be older.
+          check-latest: true
 
       - name: Set up the .NET SDK (for the WebView2 sign-in helper)
         uses: actions/setup-dotnet@v4
@@ -196,6 +200,76 @@ jobs:
             "metro-wv2-helper/bin/Release/net10.0-windows/win-x64/publish/metro-wv2-helper.exe" `
             "$dest/metro-wv2-helper.exe"
 
+      # The desktop app ships upstream's minimal FFmpeg (only what playback needs), built from
+      # scripts/ffmpeg and cached: the first run builds it (long), later runs restore it. Gradle
+      # needs METROLIST_FFMPEG_JAR on CI; if the build fails, the Gradle step falls back to the
+      # full FFmpeg package so the app still builds.
+      - name: Identify the FFmpeg compiler
+        id: ffmpeg-toolchain
+        shell: bash
+        run: |
+          compiler="msvc-$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property catalog_productDisplayVersion)"
+          echo "id=$(tr -c 'A-Za-z0-9.' '-' <<<"$compiler" | tr -s '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the minimal FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: dist/ffmpeg
+          key: desktop-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ffmpeg-toolchain.outputs.id }}-windows-x86_64-${{ hashFiles('scripts/ffmpeg/**', 'shared/src/desktopTest/resources/ffmpeg/aac-140.m4a') }}
+
+      - name: Set up Python (FFmpeg build)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the FFmpeg build tools
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          choco install nasm ninja pkgconfiglite llvm -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build tool installation failed' }
+          python -m pip install meson==1.12.1
+          if ($LASTEXITCODE -ne 0) { throw 'Meson installation failed' }
+
+      - name: Set up the MSYS2 build shell
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          path-type: inherit
+          install: make diffutils perl
+
+      - name: Build the minimal FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        id: ffmpeg-build
+        continue-on-error: true
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: ./scripts/ffmpeg/windows.ps1 -Platform windows-x86_64 -Work "$env:RUNNER_TEMP/ffmpeg-build"
+
+      - name: Save the minimal FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true' && steps.ffmpeg-build.outcome == 'success' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: dist/ffmpeg
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
+
+      - name: Export the FFmpeg JAR for Gradle
+        shell: bash
+        run: |
+          shopt -s nullglob
+          jars=("$GITHUB_WORKSPACE"/dist/ffmpeg/ffmpeg-*-windows-x86_64-*.jar)
+          if [[ ${#jars[@]} == 1 ]]; then
+            echo "METROLIST_FFMPEG_JAR=$(cygpath -m "${jars[0]}")" >> "$GITHUB_ENV"
+            echo "Using the minimal FFmpeg: ${jars[0]}"
+          else
+            echo "::warning::No minimal FFmpeg JAR (found ${#jars[@]}); the build uses the full FFmpeg package."
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -212,6 +286,8 @@ jobs:
       - name: Build the portable ZIP
         shell: pwsh
         run: |
+          # Without the minimal FFmpeg, Gradle takes the full FFmpeg package (its non-CI path).
+          if (-not $env:METROLIST_FFMPEG_JAR) { $env:CI = 'false' }
           # Arguments as an array: PowerShell would split -Pmetrolist.debug=false at the dot.
           $gradleArgs = @(
             ":desktopApp:assembleWindowsRelease"
